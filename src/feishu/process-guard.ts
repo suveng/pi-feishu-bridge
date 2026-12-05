@@ -12,7 +12,7 @@
  *
  * 判定结果只用于本进程是否初始化，不改变任何用户配置：两份都可以留着。
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 export const PACKAGE_NAME = "@suwenguang/pi-feishu-bridge";
@@ -100,6 +100,24 @@ export function isWorkspaceCopyActive(cwd: string = process.cwd()): boolean {
 }
 
 /**
+ * 路径归一：同一份入口可能以软链或不同挂载路径出现
+ * （`/home/me/...` 与 `/data00/home/me/...` 指同一个 inode）。
+ * 判定必须按真实路径比较，否则 daemon 会把「自己」认成别人，静默让位、飞书断线。
+ */
+function canonicalPath(value: string): string {
+  try {
+    return realpathSync(value);
+  } catch {
+    return resolve(value);
+  }
+}
+
+/** 两个入口是否指向同一个文件。 */
+export function sameExtensionEntry(left: string, right: string): boolean {
+  return canonicalPath(left) === canonicalPath(right);
+}
+
+/**
  * 取 argv 里显式声明的扩展入口（`-e <path>` / `--extension <path>`）。
  * Pi 的 daemon 模式用 `--no-extensions ... -e <入口>` 启动，此时**只有**列出的入口被加载，
  * 「工作区还有一份副本」并不会被加载 —— 让位判据必须只看这份列表。
@@ -158,7 +176,7 @@ export function electExtensionLeader(entry: string, options: ElectionOptions = {
     .filter((item) => item.includes(PACKAGE_NAME) && item.endsWith("/.pi/extensions/feishu/index.ts"));
   if (explicitBridges.length > 0) {
     const mine = resolve(entry);
-    if (explicitBridges[0] !== mine) {
+    if (!sameExtensionEntry(explicitBridges[0]!, mine)) {
       return { leader: false, scope, reason: "explicit-order", activeEntry: explicitBridges[0] };
     }
     if (existing && existing.entry !== entry) {

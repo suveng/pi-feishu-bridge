@@ -5,6 +5,9 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   electExtensionLeader,
   explicitExtensionEntries,
@@ -12,12 +15,14 @@ import {
   readCopyVersion,
   releaseProcessSlotForTest,
   resolveExtensionScope,
+  sameExtensionEntry,
   workspaceCopyEntry,
 } from "../src/feishu/process-guard.ts";
 
 const CWD = "/repo/work";
 const GLOBAL_ENTRY = "/Users/me/.pi/agent/npm/node_modules/@suwenguang/pi-feishu-bridge/.pi/extensions/feishu/index.ts";
 const WORKSPACE_ENTRY = workspaceCopyEntry(CWD);
+const PACKAGE_ENTRY_SUFFIX = "@suwenguang/pi-feishu-bridge/.pi/extensions/feishu/index.ts";
 
 const versions = (map: Record<string, string>) => (entry: string) => map[entry];
 
@@ -168,6 +173,35 @@ test("显式入口：daemon 只带全局入口时，全局副本必须生效（�
     assert.equal(election.reason, "explicit-single");
   } finally {
     releaseProcessSlotForTest();
+  }
+});
+
+test("显式入口：同一份入口的不同写法（软链路径）算同一份，不能让位", () => {
+  releaseProcessSlotForTest();
+  // 真实翻车点：/home/<user> 是 /data00/home/<user> 的软链。daemon 用软链路径启动时，
+  // argv 里的字符串与扩展自报的真实路径不相等，会被判成「排在别人后面」而静默让位。
+  const root = mkdtempSync(join(tmpdir(), "feishu-guard-"));
+  try {
+    const realEntry = join(root, "real", PACKAGE_ENTRY_SUFFIX);
+    mkdirSync(dirname(realEntry), { recursive: true });
+    writeFileSync(realEntry, "export {};\n");
+    const linkedRoot = join(root, "link");
+    symlinkSync(join(root, "real"), linkedRoot);
+    const linkedEntry = join(linkedRoot, PACKAGE_ENTRY_SUFFIX);
+    assert.equal(sameExtensionEntry(realEntry, linkedEntry), true);
+
+    const viaSymlink = {
+      cwd: root,
+      argv: ["pi", "--mode", "rpc", "-e", linkedEntry],
+      isWorkspaceCopyActive: () => false,
+      readVersion: () => "0.6.8",
+    };
+    const election = electExtensionLeader(realEntry, viaSymlink);
+    assert.equal(election.leader, true);
+    assert.equal(election.reason, "explicit-single");
+  } finally {
+    releaseProcessSlotForTest();
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
