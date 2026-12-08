@@ -3,7 +3,9 @@
  *
  * 这里钉的是**行为**，不是某一版文案：
  * - 提问场景先点名 feishu_ask（它一定渲染得出来）；
- * - 别的提问工具失败（no_custom_ui / 用户没看到题）时要立刻改用 feishu_ask，而不是静默死掉；
+ * - 别的提问工具失败时要立刻改用 feishu_ask，而不是静默死掉；兜底键在模型**看得到**的
+ *   文本（custom UI is unavailable / ask as plain chat text）上，而不是 details 里的
+ *   no_custom_ui 令牌；
  * - 走 ctx.ui.select / input / confirm 的扩展对话框确实能渲染成卡片，这条要保留；
  * - 回归断言：不要再出现「所有提问工具都能渲染成飞书卡片」这种已被证伪的说法。
  */
@@ -27,8 +29,13 @@ test("提问场景先点名 feishu_ask，再谈别的提问工具", () => {
 
 test("别的提问工具失败时要求改用 feishu_ask（自愈，而不是全局禁用）", () => {
   assert.match(PROMPT, /Prefer `feishu_ask` for questions/);
-  assert.match(PROMPT, /no_custom_ui|no_ui/, "必须点出失败信号，模型才知道何时兜底");
-  assert.match(PROMPT, /re-ask the same question immediately with `feishu_ask`/);
+  // 兜底必须键在模型可见的文本上，并显式覆盖「改用纯文本提问」那句指示。
+  assert.match(PROMPT, /custom UI is unavailable/);
+  assert.match(PROMPT, /ask the question as plain chat text/);
+  assert.match(PROMPT, /ignore that instruction/);
+  assert.match(PROMPT, /immediately re-ask the same question with `feishu_ask`/);
+  // 回归：no_custom_ui 只在 tool result 的 details 里，模型读不到，不能当触发词。
+  assert.doesNotMatch(PROMPT, /no_custom_ui|no_ui`/);
 });
 
 test("保留「走 ctx.ui.select / input / confirm 的扩展对话框会渲染成卡片」", () => {
