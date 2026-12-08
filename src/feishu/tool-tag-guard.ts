@@ -13,6 +13,9 @@ const TAG_NAMES = [
   "feishu_stage_notify",
   "feishu_learn_approval_submit",
   "feishu_learn_approval_status",
+  // 兼容层：别的问卷扩展注册的工具。桥接的提示词已改成优先 feishu_ask，但模型仍可能
+  // 被系统提示/自身习惯带去调它（尤其走 ctx.ui.select/input 的扩展在飞书里是能用的），
+  // 所以手写成正文的报文仍要清洗。保留它不代表推荐它。
   "ask_user_question",
   "invoke",
   "function_calls",
