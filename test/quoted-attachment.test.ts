@@ -73,3 +73,52 @@ test("父消息取不到时返回 null，不抛错", async () => {
   const transport = makeTransport(undefined);
   assert.equal(await transport.getQuotedContext({ parentId: "om_missing" }), null);
 });
+
+test("引用 CardKit 2.0 卡片消息：传 card_msg_content_type=user_card_content 并还原正文", async () => {
+  const calls: unknown[] = [];
+  const transport = Object.create(FeishuTransport.prototype) as FeishuTransport & {
+    sdkClient: unknown;
+    config: { sendMaxRetries?: number };
+    getBotOpenId: () => string | undefined;
+  };
+  transport.config = { sendMaxRetries: 0 };
+  transport.getBotOpenId = () => undefined;
+  transport.sdkClient = {
+    im: {
+      message: {
+        get: async (req: unknown) => {
+          calls.push(req);
+          return {
+            data: {
+              items: [
+                {
+                  message_id: "om_card_v2",
+                  msg_type: "interactive",
+                  body: {
+                    content: JSON.stringify({
+                      schema: "2.0",
+                      header: { title: { tag: "plain_text", content: "回复" } },
+                      body: {
+                        elements: [
+                          { tag: "markdown", content: "这是 CardKit 2.0 卡片里的完整正文。" },
+                        ],
+                      },
+                    }),
+                  },
+                },
+              ],
+            },
+          };
+        },
+      },
+    },
+  };
+
+  const quoted = await transport.getQuotedContext({ parentId: "om_card_v2" });
+  assert.deepEqual(calls, [
+    { path: { message_id: "om_card_v2" }, params: { card_msg_content_type: "user_card_content" } },
+  ]);
+  assert.ok(quoted);
+  assert.equal(quoted!.msgType, "interactive");
+  assert.match(quoted!.text, /这是 CardKit 2\.0 卡片里的完整正文。/);
+});
