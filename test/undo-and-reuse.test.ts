@@ -15,11 +15,21 @@ import type { FeishuTransport } from "../src/feishu/transport.ts";
 
 type Call = { url: string; method: string; data?: unknown };
 
-/** 假 transport：只记调用，不发请求 */
+/** 假 transport：记调用、不发请求；群头像 PUT 后记住，GET 时回读（新逻辑要求设置后校验） */
 function makeTransport(calls: Call[]): FeishuTransport {
+  const avatars = new Map<string, string>();
   return {
     requestApi: async (input: Call) => {
       calls.push({ url: input.url, method: input.method, data: input.data });
+      const chat = /\/open-apis\/im\/v1\/chats\/([^/]+)$/.exec(input.url);
+      if (chat && input.method === "PUT") {
+        const key = (input.data as { avatar?: string } | undefined)?.avatar;
+        if (key) avatars.set(chat[1], key);
+        return { code: 0, msg: "success" };
+      }
+      if (chat && input.method === "GET") {
+        return { code: 0, msg: "success", data: { chat_id: chat[1], avatar: avatars.get(chat[1]) ?? "" } };
+      }
       return { code: 0, msg: "success", data: { chat_id: "oc_brand_new" } };
     },
     uploadImageResource: async () => "v3_test_image_key",

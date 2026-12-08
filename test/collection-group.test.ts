@@ -20,9 +20,20 @@ import type { FeishuTransport } from "../src/feishu/transport.ts";
 type Call = { url: string; method: string; data?: unknown };
 
 function makeTransport(calls: Call[]): FeishuTransport {
+  // 群头像：PUT 后记住，GET 时回读——桥接新逻辑要求「设置后回读校验」
+  const avatars = new Map<string, string>();
   return {
     requestApi: async (input: Call) => {
       calls.push({ url: input.url, method: input.method, data: input.data });
+      const chat = /\/open-apis\/im\/v1\/chats\/([^/]+)$/.exec(input.url);
+      if (chat && input.method === "PUT") {
+        const key = (input.data as { avatar?: string } | undefined)?.avatar;
+        if (key) avatars.set(chat[1], key);
+        return { code: 0, msg: "success" };
+      }
+      if (chat && input.method === "GET") {
+        return { code: 0, msg: "success", data: { chat_id: chat[1], avatar: avatars.get(chat[1]) ?? "" } };
+      }
       return { code: 0, msg: "success", data: { chat_id: "oc_collection_group" } };
     },
     uploadImageResource: async () => "img_key",
