@@ -15,6 +15,8 @@ import {
   isGroupStage,
   planAvatarUpdates,
   applyGroupStageAvatar,
+  avatarKeyMatches,
+  ensureGroupStageAvatar,
   type AvatarSyncItem,
 } from "../src/feishu/group-stage.ts";
 
@@ -103,13 +105,17 @@ test("TC-POOL-28 image_key 缓存落在工作区 .pi/feishu 下", () => {
   assert.equal(avatarCachePath("/w/x"), "/w/x/.pi/feishu/group-avatars.json");
 });
 
-// TC-POOL-79：改群头像必须用 PUT（PATCH 实测 404，写了也白写）
-test("TC-POOL-79 applyGroupStageAvatar 用 PUT 更新群信息并带上 image_key", async () => {
+// TC-POOL-79：改群头像必须用 PUT（PATCH 实测 404，写了也白写），且改完要回读校验
+// TC-POOL-168：PUT 返回业务错误码（code != 0）不得当成功——SDK 的 request 不抛异常
+test("TC-POOL-79 applyGroupStageAvatar 用 PUT 更新群信息并回读校验", async () => {
   const calls: { url: string; method: string; data?: unknown }[] = [];
   const fakeTransport = {
     requestApi: async (req: { url: string; method: string; data?: unknown }) => {
       calls.push(req);
-      return {};
+      if (req.method === "GET") {
+        return { code: 0, data: { avatar: "https://s3-imfile.feishucdn.com/x/v3_fake_key~?image_size=100x100" } };
+      }
+      return { code: 0 };
     },
   } as unknown as Parameters<typeof applyGroupStageAvatar>[0];
   const cwd = makeRoot();
@@ -117,8 +123,70 @@ test("TC-POOL-79 applyGroupStageAvatar 用 PUT 更新群信息并带上 image_ke
   // 缓存里已有 key，避免真去上传图片
   const ok = await applyGroupStageAvatar(fakeTransport, "oc_demo", "开发中", cacheFile, { 开发中: "v3_fake_key" });
   assert.equal(ok, true);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   assert.equal(calls[0].method, "PUT");
   assert.equal(calls[0].url, "/open-apis/im/v1/chats/oc_demo");
   assert.deepEqual(calls[0].data, { avatar: "v3_fake_key" });
+  // 改完必须回读群信息，确认头像真的换了
+  assert.equal(calls[1].method, "GET");
+  assert.equal(calls[1].url, "/open-apis/im/v1/chats/oc_demo");
+});
+
+test("TC-POOL-168 PUT 返回 code != 0 时不算成功，也不回读", async () => {
+  const calls: { method: string }[] = [];
+  const fakeTransport = {
+    requestApi: async (req: { method: string }) => {
+      calls.push(req);
+      return { code: 230020, msg: "no permission" };
+    },
+  } as unknown as Parameters<typeof applyGroupStageAvatar>[0];
+  const cacheFile = join(makeRoot(), "group-avatars.json");
+  const ok = await applyGroupStageAvatar(fakeTransport, "oc_demo", "开发中", cacheFile, { 开发中: "v3_fake_key" });
+  assert.equal(ok, false);
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ["PUT"],
+  );
+});
+
+// TC-POOL-169：飞书对无效 image_key 也回 code=0，必须靠回读头像识破「假成功」
+test("TC-POOL-169 PUT 回 code=0 但头像没变，仍判失败", async () => {
+  const fakeTransport = {
+    requestApi: async (req: { method: string }) => {
+      if (req.method === "GET") {
+        return { code: 0, data: { avatar: "https://s3-imfile.feishucdn.com/x/v3_default_emoji~" } };
+      }
+      return { code: 0, msg: "success" };
+    },
+  } as unknown as Parameters<typeof applyGroupStageAvatar>[0];
+  const cacheFile = join(makeRoot(), "group-avatars.json");
+  const ok = await applyGroupStageAvatar(fakeTransport, "oc_demo", "待发布", cacheFile, { 待发布: "v3_want_key" });
+  assert.equal(ok, false);
+});
+
+// TC-POOL-170：头像已一致时只回读、不重复 PUT（定时同步每 5 分钟一轮，不能反复写）
+test("TC-POOL-170 ensureGroupStageAvatar 已一致时零写入", async () => {
+  const calls: { method: string }[] = [];
+  const fakeTransport = {
+    requestApi: async (req: { method: string }) => {
+      calls.push(req);
+      return { code: 0, data: { avatar: "https://cdn/v3_same_key~" } };
+    },
+  } as unknown as Parameters<typeof ensureGroupStageAvatar>[0];
+  const cacheFile = join(makeRoot(), "group-avatars.json");
+  const ok = await ensureGroupStageAvatar(fakeTransport, "oc_demo", "测试中", cacheFile, { 测试中: "v3_same_key" });
+  assert.equal(ok, true);
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ["GET"],
+  );
+});
+
+// TC-POOL-171：头像比对是「URL 里包含该 image_key」，不是全等
+test("TC-POOL-171 avatarKeyMatches 用包含关系比对并拒绝空值", () => {
+  assert.equal(avatarKeyMatches("https://cdn/v1/abc-123~?image_size=100x100", "abc-123"), true);
+  assert.equal(avatarKeyMatches("abc-123", "abc-123"), true);
+  assert.equal(avatarKeyMatches("https://cdn/v1/other~", "abc-123"), false);
+  assert.equal(avatarKeyMatches(undefined, "abc-123"), false);
+  assert.equal(avatarKeyMatches("https://cdn/v1/abc-123~", ""), false);
 });

@@ -4,8 +4,11 @@
  * 做法：
  * 1. 每个阶段一张固定图片（`assets/group-avatar/*.png`，打包进 npm 包，不依赖工作区文件）；
  * 2. 图片上传一次拿到 `image_key` 后缓存在 `<工作区>/.pi/feishu/group-avatars.json`，之后只做 PATCH；
- * 3. 幂等靠 manifest 的 `avatar_stage`：与所在阶段目录一致就跳过；
- * 4. 由 transport 启动的定时器每 5 分钟扫一遍（`知识库/需求池/{分析中,开发中,测试中,待发布}`），
+ * 3. 幂等**以飞书侧真实头像为准**（2026-12-08 修）：每轮先 GET 群信息比对头像 image_key，
+ *    对不上就重设；manifest 的 `avatar_stage` 只是记录，不再单独作判据；
+ * 4. `PUT` 返回 `code=0` 不代表头像真生效（实测传一个不存在的 image_key 也返回 code 0，
+ *    群头像会被飞书回退成默认表情图），所以设置完必须再 GET 校验一次，校验不过不写标记；
+ * 5. 由 transport 启动的定时器每 5 分钟扫一遍（`知识库/需求池/{分析中,开发中,测试中,待发布}`），
  *    所以 Pi 侧推进阶段（`kb_need_advance`）不需要回调桥接，下一轮自然跟上。
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -91,11 +94,76 @@ async function ensureAvatarKey(
   return key;
 }
 
+/** 纯函数：飞书返回的头像值里是否就是我们这张图（image_key 或带它的 CDN URL） */
+export function avatarKeyMatches(actual: unknown, imageKey: string): boolean {
+  return typeof actual === "string" && imageKey.length > 0 && actual.includes(imageKey);
+}
+
+/** 飞书侧真实头像与本阶段图片的关系：一致 / 不一致（可重设）/ 查不到（本轮不动） */
+export type AvatarCheck =
+  | { state: "match" }
+  | { state: "mismatch"; actual?: string }
+  | { state: "unknown"; reason: string };
+
+/** GET 群信息，比对真实头像是否已是这张图 */
+export async function checkGroupAvatar(
+  transport: FeishuTransport,
+  chatId: string,
+  imageKey: string,
+): Promise<AvatarCheck> {
+  try {
+    const res = await transport.requestApi<{ code?: number; msg?: string; data?: { avatar?: string } }>({
+      url: `/open-apis/im/v1/chats/${chatId}`,
+      method: "GET",
+    });
+    const code = res?.code;
+    if (typeof code === "number" && code !== 0) {
+      return { state: "unknown", reason: `code=${code} ${res?.msg ?? ""}`.trim() };
+    }
+    const actual = res?.data?.avatar;
+    if (avatarKeyMatches(actual, imageKey)) return { state: "match" };
+    return { state: "mismatch", actual: typeof actual === "string" ? actual : undefined };
+  } catch (err) {
+    return { state: "unknown", reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** PUT 群头像；飞书的业务错误码（code != 0）不会抛异常，必须自己判断 */
+async function putGroupAvatar(
+  transport: FeishuTransport,
+  chatId: string,
+  imageKey: string,
+  stage: GroupStage,
+): Promise<boolean> {
+  try {
+    const res = await transport.requestApi<{ code?: number; msg?: string }>({
+      url: `/open-apis/im/v1/chats/${chatId}`,
+      method: "PUT",
+      data: { avatar: imageKey },
+    });
+    const code = res?.code;
+    if (typeof code === "number" && code !== 0) {
+      debugLog("feishu.group.avatar_failed", { chatId, stage, code, msg: res?.msg });
+      return false;
+    }
+    return true;
+  } catch (err) {
+    debugLog("feishu.group.avatar_failed", {
+      chatId,
+      stage,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
 /**
- * 改一个群的头像。
+ * 改一个群的头像，并**回读校验**确实生效。
  * 飞书接口：`PUT /open-apis/im/v1/chats/:chat_id`（更新群信息），`avatar` 传 image_key。
  * 2026-12-01 实测：`PATCH` 同一路径返回 `404 page not found`——写了 PATCH 的版本从未生效，
  * 群头像一直停在默认图；且失败只落 debugLog，肉眼看不到。
+ * 2026-12-08 实测：`PUT` 传一个不存在的 image_key 也返回 `code=0 success`，群头像会变坏/回退默认图，
+ * 因此「PUT 没抛异常」不能当成功，必须 GET 回读比对。
  */
 export async function applyGroupStageAvatar(
   transport: FeishuTransport,
@@ -106,22 +174,42 @@ export async function applyGroupStageAvatar(
 ): Promise<boolean> {
   const imageKey = await ensureAvatarKey(transport, stage, cacheFile, cache);
   if (!imageKey) return false;
-  try {
-    await transport.requestApi({
-      url: `/open-apis/im/v1/chats/${chatId}`,
-      method: "PUT",
-      data: { avatar: imageKey },
-    });
+  if (!(await putGroupAvatar(transport, chatId, imageKey, stage))) return false;
+  const check = await checkGroupAvatar(transport, chatId, imageKey);
+  if (check.state === "match") {
     debugLog("feishu.group.avatar_updated", { chatId, stage });
     return true;
-  } catch (err) {
-    debugLog("feishu.group.avatar_failed", {
-      chatId,
-      stage,
-      error: err instanceof Error ? err.message : String(err),
-    });
+  }
+  debugLog("feishu.group.avatar_not_applied", {
+    chatId,
+    stage,
+    reason: check.state === "unknown" ? check.reason : "mismatch",
+    actual: check.state === "mismatch" ? check.actual : undefined,
+  });
+  return false;
+}
+
+/**
+ * 保证某个群的头像等于它所在阶段的图：
+ * 先 GET 比对（已一致就零写入），不一致才 PUT 并回读校验。
+ */
+export async function ensureGroupStageAvatar(
+  transport: FeishuTransport,
+  chatId: string,
+  stage: GroupStage,
+  cacheFile: string,
+  cache: AvatarCache = readCache(cacheFile),
+): Promise<boolean> {
+  const imageKey = await ensureAvatarKey(transport, stage, cacheFile, cache);
+  if (!imageKey) return false;
+  const check = await checkGroupAvatar(transport, chatId, imageKey);
+  if (check.state === "match") return true;
+  if (check.state === "unknown") {
+    // 查不到飞书侧真实头像时不盲目重设，避免把好头像改成坏图
+    debugLog("feishu.group.avatar_verify_unknown", { chatId, stage, reason: check.reason });
     return false;
   }
+  return applyGroupStageAvatar(transport, chatId, stage, cacheFile, cache);
 }
 
 /** 一条待同步记录（纯数据，便于单测） */
@@ -174,8 +262,9 @@ export function collectAvatarSyncItems(poolRoot: string): AvatarSyncItem[] {
 }
 
 /**
- * 同步一轮：把每个群的头像改成它当前状态对应的图。
- * 返回 `{ updated, failed }`，供日志与单测断言。
+ * 同步一轮：把每个阶段群的头像对齐到它当前状态对应的图。
+ * 判据是飞书侧真实头像（不是 manifest 标记）：标记写脏、头像被回退成默认图都能自愈。
+ * 返回 `{ updated, failed }`（updated 只统计「标记与阶段不一致且本次修好」的），供日志与单测断言。
  */
 export async function syncGroupStageAvatars(
   transport: FeishuTransport,
@@ -183,21 +272,23 @@ export async function syncGroupStageAvatars(
 ): Promise<{ updated: number; failed: number }> {
   const poolRoot = join(cwd, "知识库", "需求池");
   if (!existsSync(poolRoot)) return { updated: 0, failed: 0 };
-  const pending = planAvatarUpdates(collectAvatarSyncItems(poolRoot));
-  if (pending.length === 0) return { updated: 0, failed: 0 };
+  const items = collectAvatarSyncItems(poolRoot);
+  if (items.length === 0) return { updated: 0, failed: 0 };
   const cacheFile = avatarCachePath(cwd);
   const cache = readCache(cacheFile);
   let updated = 0;
   let failed = 0;
-  for (const item of pending) {
-    const ok = await applyGroupStageAvatar(transport, item.chatId, item.stage, cacheFile, cache);
+  for (const item of items) {
+    const ok = await ensureGroupStageAvatar(transport, item.chatId, item.stage, cacheFile, cache);
     if (ok) {
-      setNeedAvatarStage(item.dir, item.stage);
-      updated += 1;
+      if (item.avatarStage !== item.stage) {
+        setNeedAvatarStage(item.dir, item.stage);
+        updated += 1;
+      }
     } else {
       failed += 1;
     }
   }
-  debugLog("feishu.group.avatar_synced", { pending: pending.length, updated, failed });
+  debugLog("feishu.group.avatar_synced", { checked: items.length, updated, failed });
   return { updated, failed };
 }
