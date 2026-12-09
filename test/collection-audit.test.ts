@@ -182,7 +182,8 @@ test("TC-POOL-96 存量兼容：旧任务集清单里的 pool 字段读取时被
     "utf8",
   );
   const read = readCollections(pool);
-  assert.deepEqual(read, [{ name: "旧集", created_at: "2026-12-01T00:00:00.000Z" }]);
+  // pool 字段读出来即丢；缺 state 的老记录按「活跃」重建
+  assert.deepEqual(read, [{ name: "旧集", created_at: "2026-12-01T00:00:00.000Z", state: "活跃" }]);
   // 再建一个集触发写入：落盘的两个集都不带 pool
   ensureCollection(pool, "新集", new Date("2026-12-03T00:00:00.000Z"));
   const onDisk = JSON.parse(readFileSync(collectionsFile(pool), "utf8")) as Array<Record<string, unknown>>;

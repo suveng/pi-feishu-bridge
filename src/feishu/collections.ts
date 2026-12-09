@@ -1,16 +1,16 @@
 /**
- * 任务集：与任务池并列的独立概念。
+ * 任务集：任务的分组、群与发版批次载体（2026-12-09 口径，替换 2026-12-03 的独立分组版）。
  *
- * 设计口径（2026-12-03 用户定，替换 2026-12-01 的「池 → 集 → 任务」三层）：
- * - 任务池只有两个：临时池 / 版本池，池里有该池的全部任务；
- * - 任务集**不属于任何池**，是独立分组：可以把任意池的任务加进同一个集；
- * - 一个任务同一时刻只属于一个任务集（manifest 的 `collection` 单值）；
- * - 系统允许多个任务集，名字全局唯一；
+ * 设计口径（docs/任务池与任务集统一-设计.md）：
+ * - 只有「任务池」与「任务集」两个概念，版本并入任务集；
+ * - 任务集**不属于任何池**，一个任务同一时刻只属于一个任务集（manifest 的 `collection` 单值）；
+ * - 预置一个「临时任务集」，可另建多个，名字全局唯一；
+ * - 集有两种状态：活跃 / 已关闭。关闭是发版流程的唯一结果，关闭后不再收新成员、不可重开；
  * - 任务集本身不建目录：清单存在 `知识库/需求池/任务集.json`，任务靠 manifest 的 `collection` 字段归属。
  *   这样「空任务集」也能存在（只靠 manifest 聚合做不到这一点）。
  *
- * 存量兼容：旧清单里每个集带 `pool` 字段。读取时忽略该字段（不报错、不迁移写回），
- * 下一次写入自然只保留 name / created_at；旧的 `manifest.collection` 值照常可用。
+ * 存量兼容：旧清单里每个集带 `pool` 字段、没有 `state`。读取时忽略 `pool`、`state` 缺失按「活跃」，
+ * 下一次写入自然只保留新字段；旧的 `manifest.collection` 值照常可用。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,10 +20,32 @@ import { PLANNING_STAGE_DIR } from "./pool-types.ts";
 /** 任务集清单文件名（放在需求池根目录） */
 export const COLLECTION_STORE = "任务集.json";
 
-/** 一个任务集：只有名字与建立时间，不再有「所属池」 */
+/** 预置任务集：默认存在，不用手动新建；不建群，只用来放还没分组的任务 */
+export const TEMPORARY_COLLECTION_NAME = "临时任务集";
+
+/** 任务集状态：活跃 = 还能进人；已关闭 = 发版完成后的冻结态 */
+export type CollectionState = "活跃" | "已关闭";
+
+/** 一个任务集：名字 + 建立时间 + 状态，不再有「所属池」 */
 export type CollectionRecord = {
   name: string;
   created_at: string;
+  state: CollectionState;
+  /** 关闭时间（ISO）；只有已关闭才有 */
+  closed_at?: string;
+  /** 关闭人 open_id（发版关闭要求可追溯） */
+  closed_by?: string;
+  /** 关闭人姓名（open_id 认不出是谁） */
+  closed_by_name?: string;
+  /** 关闭原因，例如「v1.3.7 发版完成」 */
+  closed_reason?: string;
+};
+
+/** 关闭任务集时附带的追溯信息 */
+export type CollectionCloseInfo = {
+  closedBy?: string;
+  closedByName?: string;
+  closedReason?: string;
 };
 
 export function collectionsFile(poolRoot: string): string {
@@ -48,10 +70,17 @@ export function readCollections(poolRoot: string): CollectionRecord[] {
       // 名字为空的记录没有意义；重名只保留第一条，避免面板出现两个同名集
       if (!name || seen.has(name)) continue;
       seen.add(name);
-      items.push({
+      // 白名单重建：新增字段必须在这里映射，否则读回即丢
+      const record: CollectionRecord = {
         name,
         created_at: typeof item.created_at === "string" ? item.created_at : "",
-      });
+        state: item.state === "已关闭" ? "已关闭" : "活跃",
+      };
+      if (typeof item.closed_at === "string") record.closed_at = item.closed_at;
+      if (typeof item.closed_by === "string") record.closed_by = item.closed_by;
+      if (typeof item.closed_by_name === "string") record.closed_by_name = item.closed_by_name;
+      if (typeof item.closed_reason === "string") record.closed_reason = item.closed_reason;
+      items.push(record);
     }
     return items;
   } catch (err) {
@@ -98,7 +127,7 @@ export function ensureCollection(
   if (all.some((c) => c.name === trimmed)) {
     return { ok: true, created: false };
   }
-  all.push({ name: trimmed, created_at: now.toISOString() });
+  all.push({ name: trimmed, created_at: now.toISOString(), state: "活跃" });
   try {
     writeCollectionsSafe(poolRoot, all);
   } catch (err) {
@@ -130,7 +159,9 @@ export function formatCollectionList(
   }
   const lines: string[] = [`任务集 · 共 ${all.length + extra.length} 个`];
   for (const item of all) {
-    lines.push(`· ${item.name}（${countOf(item.name)} 个任务）`);
+    // 已关闭的集还要收人就是 bug，清单里必须一眼看出来
+    const suffix = item.state === "已关闭" ? "，已关闭" : "";
+    lines.push(`· ${item.name}（${countOf(item.name)} 个任务${suffix}）`);
   }
   if (extra.length > 0) {
     lines.push("【未登记的集（历史数据）】");
@@ -147,3 +178,53 @@ export function formatCollectionList(
 
 /** 空的池任务占位，仅用于格式统一 */
 export const PLANNING_DIR_NAME = PLANNING_STAGE_DIR;
+
+/**
+ * 预置「临时任务集」：默认就存在，用户不用手动新建。
+ * 已存在（含重名）什么都不做——不要在每次读取时都写盘。
+ */
+export function ensureDefaultCollection(poolRoot: string, now: Date): { ok: boolean; error?: string } {
+  const all = readCollections(poolRoot);
+  if (all.some((c) => c.name === TEMPORARY_COLLECTION_NAME)) return { ok: true };
+  return ensureCollection(poolRoot, TEMPORARY_COLLECTION_NAME, now);
+}
+
+/** 某集是否已关闭；集不存在按未关闭处理（调用方自己决定要不要拒绝） */
+export function isCollectionClosed(poolRoot: string, name: string): boolean {
+  return findCollection(poolRoot, name.trim())?.state === "已关闭";
+}
+
+/** 全部活跃集（用于下拉与「可归集」判断） */
+export function activeCollections(poolRoot: string): CollectionRecord[] {
+  return readCollections(poolRoot).filter((c) => c.state !== "已关闭");
+}
+
+/**
+ * 关闭任务集（发版流程的最后一步）：写状态 + 关闭人/时间/原因。
+ * 幂等：已关闭直接返回 already，不覆盖原关闭信息（重跑发版不会把关闭人改掉）。
+ */
+export function closeCollection(
+  poolRoot: string,
+  name: string,
+  now: Date,
+  info: CollectionCloseInfo = {},
+): { ok: boolean; already?: boolean; error?: string } {
+  const trimmed = name.trim();
+  if (!trimmed) return { ok: false, error: "任务集名字不能为空" };
+  const all = readCollections(poolRoot);
+  const index = all.findIndex((c) => c.name === trimmed);
+  if (index < 0) return { ok: false, error: `没有登记过任务集 ${trimmed}` };
+  if (all[index].state === "已关闭") return { ok: true, already: true };
+  const record: CollectionRecord = { ...all[index], state: "已关闭", closed_at: now.toISOString() };
+  if (info.closedBy) record.closed_by = info.closedBy;
+  if (info.closedByName) record.closed_by_name = info.closedByName;
+  if (info.closedReason) record.closed_reason = info.closedReason;
+  all[index] = record;
+  try {
+    writeCollectionsSafe(poolRoot, all);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  debugLog("feishu.collection.closed", { name: trimmed, reason: info.closedReason ?? "" });
+  return { ok: true };
+}
