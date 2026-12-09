@@ -247,3 +247,26 @@ export function buildCompleteAnnouncement(input: {
   const list = shown.length > 0 ? `\n需求：${shown.join("、")}${rest > 0 ? ` 等 ${names.length} 个` : `（共 ${names.length} 个）`}` : "";
   return `<at user_id="all">所有人</at> ${version} 版本已完成，共 ${input.total} 个需求全部上线。${list}`;
 }
+
+/**
+ * 任务集关闭播报（@所有人）。
+ *
+ * 2026-12-09 口径：任务集是版本批次的管理单元，发版归档完毕后才关闭，
+ * 所以文案说「任务集已关闭」而不是「版本已完成」。
+ */
+export function buildCollectionClosedAnnouncement(input: {
+  collection: string;
+  total: number;
+  forceNoNeeds?: boolean;
+  needs?: string[];
+}): string {
+  const name = `任务集「${input.collection.trim()}」`;
+  if (input.forceNoNeeds) {
+    return `<at user_id="all">所有人</at> ${name}已关闭（集内无任务，已人工关闭）。`;
+  }
+  const names = (input.needs ?? []).filter(Boolean);
+  const shown = names.slice(0, MAX_ANNOUNCE_NEEDS);
+  const rest = names.length - shown.length;
+  const list = shown.length > 0 ? `\n需求：${shown.join("、")}${rest > 0 ? ` 等 ${names.length} 个` : `（共 ${names.length} 个）`}` : "";
+  return `<at user_id="all">所有人</at> ${name}已关闭，共 ${input.total} 个需求全部上线。${list}`;
+}

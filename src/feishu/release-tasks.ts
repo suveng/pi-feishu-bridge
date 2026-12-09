@@ -263,3 +263,53 @@ export function invalidateVersionTasks(poolRoot: string, version?: string): void
     if (key.startsWith(`${poolRoot}::`)) cache.delete(key);
   }
 }
+
+// ─────────────────────────── 任务集口径（2026-12-09 起） ───────────────────────────
+
+/**
+ * 任务集成员清单。
+ *
+ * 与旧 `versionTasks` 的区别：归属只认 `manifest.collection` 精确相等，
+ * 不再看 `manifest.version`、也不再靠「集名像不像版本号」猜。迁移后两者合流，集名是唯一口径。
+ */
+export type CollectionTasksResult = VersionTasksResult;
+
+export function collectionTasks(poolRoot: string, collection: string): CollectionTasksResult {
+  const target = collection.trim();
+  const tasks: ReleaseTask[] = [];
+  const unassigned: ReleaseTask[] = [];
+  for (const task of readReleaseTasks(poolRoot)) {
+    const isActive = (ACTIVE_STAGE_DIRS as readonly string[]).includes(task.stage);
+    if (task.collection && task.collection === target) {
+      tasks.push(task);
+      continue;
+    }
+    if (isActive) unassigned.push(task);
+  }
+  const unassignedCounts: Partial<Record<StageName, number>> = {};
+  for (const task of unassigned) {
+    unassignedCounts[task.stage] = (unassignedCounts[task.stage] ?? 0) + 1;
+  }
+  return { version: target, tasks, unassigned, unassignedCounts, viaCollection: target ? [target] : [] };
+}
+
+/**
+ * 关闭任务集时真正挡路的阶段：还没开工的三态。
+ *
+ * 「测试中 / 待发布」不挡路：它们由发版流程归档到「已发生产」（见 `collectionPendingArchive`），
+ * 挡不挡用者自己判：有归档待办时先归档再关集。
+ */
+export const BLOCKING_STAGES = [PLANNING_STAGE_DIR, "分析中", "开发中"] as const;
+
+export function collectionBlockers(poolRoot: string, collection: string): ReleaseTask[] {
+  return collectionTasks(poolRoot, collection).tasks.filter((task) =>
+    (BLOCKING_STAGES as readonly string[]).includes(task.stage),
+  );
+}
+
+/** 关闭任务集前要先归档的成员：测试中（→待发布）与待发布（→已发生产） */
+export function collectionPendingArchive(poolRoot: string, collection: string): ReleaseTask[] {
+  return collectionTasks(poolRoot, collection).tasks.filter(
+    (task) => task.stage === "测试中" || task.stage === "待发布",
+  );
+}
