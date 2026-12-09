@@ -54,7 +54,7 @@ function collectActions(card: unknown): Array<Record<string, unknown>> {
   return out;
 }
 
-test("TC-POOL-42 二十条任务池命令都有面板入口（含 /stage-owners）", () => {
+test("TC-POOL-42 面板入口与在用的任务池能力一一对应（含 /stage-owners）", () => {
   const stats = { tempCount: 1, versionCount: 1, collectionCount: 1, looseCount: 0, collections: [{ name: "X" }] };
   const cwd = "/tmp/ws";
   const actions = ["tasks", "versions", "collections", "settings"]
@@ -62,28 +62,22 @@ test("TC-POOL-42 二十条任务池命令都有面板入口（含 /stage-owners�
     .map((value) => JSON.stringify(value));
   const want = (value: Record<string, unknown>) => JSON.stringify(value);
   // 斜杠命令 → 面板入口：改命令/改按钮对不上会在这里挂
+  // 2026-12-09 口径：池与「推进到版本」入口已从面板移除，只剩
+  // 任务页（清单/建/改说明/归集/草稿/同步）、发版页（发版并关闭任务集 + 集清单审查）、任务集页、设置页
   const expectEntries = [
-    { op: "list", pool: "临时池", page: "tasks" }, // /pool-temp
-    { op: "list", pool: "版本池", page: "tasks" }, // /pool-version
     { op: "list", page: "tasks" }, // 看全部任务
-    { op: "push-card" }, // /pool-push
     { op: "draft-open" }, // /pool-add
     { op: "pool-sync" }, // /pool-sync
-    { op: "collections" }, // /collection-list
-    { op: "versions", cwd }, // /version-list
+    { op: "collections" }, // 看任务集
+    { op: "versions", cwd }, // 集清单与发版审查
     { op: "help" },
     { op: "form", kind: "new-task" }, // /pool-new
     { op: "form", kind: "pool-edit" }, // /pool-edit
-    { op: "form", kind: "pool-undo" }, // /pool-undo
-    { op: "form", kind: "pool-move" }, // /pool-move
     { op: "form", kind: "task-move" }, // /task-move
     { op: "form", kind: "collection-new" }, // /collection-new
     { op: "form", kind: "collection-rename" }, // /collection-rename
     { op: "form", kind: "collection-delete" }, // /collection-delete
-    { op: "form", kind: "collection-move" }, // /collection-move
-    { op: "form", kind: "version-new" }, // /version-new
-    { op: "form", kind: "version-close" }, // /version-close
-    { op: "form", kind: "version-complete" }, // /version-complete
+    { op: "form", kind: "version-complete" }, // 发版并关闭任务集
     { op: "form", kind: "stage-owners" }, // /stage-owners
     { op: "form", kind: "stage-owners-clear" }, // /stage-owners 解绑
   ];
@@ -98,7 +92,7 @@ test("TC-POOL-113 一级菜单是折叠面板，只展开当前页，切页不�
   const json = JSON.stringify(elements);
 
   // 默认页 = 任务页：任务页专属入口在，已删除的概览页引导语不再出现
-  assert.ok(json.includes("看临时池"), "默认应直接渲染任务页");
+  assert.ok(json.includes("看全部任务"), "默认应直接渲染任务页");
   assert.ok(!json.includes("点上面的分组进入"), "概览页已移除");
 
   // 渲染顺序：统计 → 一级菜单四个折叠面板（当前页展开，内容在面板里）
@@ -118,7 +112,7 @@ test("TC-POOL-113 一级菜单是折叠面板，只展开当前页，切页不�
 
   // 切到别的页同样成立：展开项跟着走，标题跟着变
   for (const [page, index, label] of [
-    ["versions", 1, "版本"],
+    ["versions", 1, "发版"],
     ["collections", 2, "任务集"],
     ["settings", 3, "设置"],
   ] as const) {

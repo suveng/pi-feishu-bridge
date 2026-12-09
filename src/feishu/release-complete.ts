@@ -440,6 +440,38 @@ async function announceCollectionClosedInternal(input: {
 }
 
 /** 把任务集关闭结果排成一条给用户看的文本 */
+/**
+ * 文本命令 / 参数卡片共用：按任务集发版关闭，返回一段可以直接回给用户的文本。
+ *
+ * 为什么不在这里做归档：待发布 → 已发生产是生产发版流程的职责
+ * （knowledge-flow 的 `kb_need_advance` 明确「真正的已发生产只能由生产发版流程自动迁移」），
+ * 桥接只负责判定「还能不能关」并给出缺哪一环。
+ */
+export async function completeCollectionWithNotice(input: {
+  transport: FeishuTransport;
+  cwd: string;
+  collection: string;
+  operatorOpenId?: string;
+  operatorName?: string;
+  force?: boolean;
+  forceReason?: string;
+  announceChatId?: string;
+}): Promise<string> {
+  const pool = poolRootOf(input.cwd);
+  if (!pool) return "当前工作区下没有 知识库/需求池，无法关闭任务集。";
+  const result = await completeCollection({
+    transport: input.transport,
+    poolRoot: pool,
+    collection: input.collection,
+    operatorOpenId: input.operatorOpenId,
+    operatorName: input.operatorName,
+    force: input.force,
+    forceReason: input.forceReason,
+    announceChatId: input.announceChatId,
+  });
+  return formatCompleteCollectionReply(result, input.collection);
+}
+
 export function formatCompleteCollectionReply(result: CompleteCollectionResult, collection: string): string {
   const head = `任务集「${collection}」`;
   if (result.already) {

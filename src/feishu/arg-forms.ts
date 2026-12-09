@@ -62,7 +62,7 @@ const FORM_META: Record<ArgFormKind, { title: string; hint: string }> = {
   "pool-move": { title: "任务换池", hint: "选一个规划中的任务，再选目标池。" },
   "task-move": {
     title: "任务归集",
-    hint: "选任务（规划中或已推进的都可），再选任务集；选版本号形态的集（如 1.3.7）会自动推进到该版本并建群，已推进任务则换版本（群改名）。",
+    hint: "选任务（任何阶段都可），再选任务集；归集只改归属，不动阶段也不搬目录，选了集会自动建需求群。",
   },
   "collection-move": { title: "任务集换池", hint: "选任务集与目标池，该集下的任务会一起换池（任务集本身不属于池）。" },
   "collection-rename": { title: "任务集改名", hint: "选任务集，填新名字（≤30 字）。" },
@@ -70,10 +70,10 @@ const FORM_META: Record<ArgFormKind, { title: string; hint: string }> = {
   "collection-new": { title: "新建任务集", hint: "填集名（≤30 字）。任务集是独立分组，不属于任何池。" },
   "pool-undo": { title: "撤销推进", hint: "选一个已推进的任务，退回「规划中」并清空版本信息。" },
   "version-new": { title: "新建版本", hint: "填版本号（如 1.4.0），之后可往这个版本推进任务。" },
-  "version-close": { title: "关闭版本", hint: "选一个进行中的版本；关掉后不能再往里推进。" },
+  "version-close": { title: "关闭任务集（旧口）", hint: "兼容旧文本命令；面板请用「发版并关闭任务集」。" },
   "version-complete": {
-    title: "完成版本",
-    hint: "选一个进行中的版本；会先校验版本内需求是否全部已发生产，通过后关闭并播报到运营群。",
+    title: "发版并关闭任务集",
+    hint: "选任务集：集内需求全部已发生产才会关闭并播报到运营群；还剩规划中/分析中/开发中会列出来拦住，测试中/待发布会提示先归档。",
   },
   "pool-edit": {
     title: "补充需求说明",
@@ -203,12 +203,10 @@ export function buildArgFormElements(
     }
     case "version-close":
     case "version-complete": {
-      const options = data.versions
-        .filter((item) => item.state === "进行中")
-        .slice(0, MAX_FORM_ITEMS)
-        .map((item) => plainOption(item.name, item.name));
+      // 2026-12-09 起关闭对象是任务集：下拉列当前登记过的集（含已关闭的，点了会走幂等补播报）
+      const options = data.collections.slice(0, MAX_FORM_ITEMS).map((item) => plainOption(item.name, item.name));
       if (options.length === 0) return undefined;
-      select = { tag: "select_static", name: "v1", placeholder: { tag: "plain_text", content: "选版本" }, options, required: true };
+      select = { tag: "select_static", name: "v1", placeholder: { tag: "plain_text", content: "选任务集" }, options, required: true };
       break;
     }
   }

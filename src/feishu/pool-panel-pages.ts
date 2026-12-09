@@ -29,28 +29,21 @@ export type PanelFormRender = {
   presetTaskId?: string;
 };
 
-/** 任务页：清单、建任务、改任务、换池、归集、草稿入池、同步 */
+/** 任务页：清单、建任务、改说明、归集、草稿入池、同步（2026-12-09 起不再有池与推进按钮） */
 function tasksRows(): Array<Record<string, unknown>> {
   return [
     buttonRow([
-      panelButton("看临时池", { op: "list", pool: "临时池", page: "tasks" }),
-      panelButton("看版本池", { op: "list", pool: "版本池", page: "tasks" }),
       panelButton("看全部任务", { op: "list", page: "tasks" }),
-      panelButton("推进到版本", { op: "push-card" }, "primary"),
-    ]),
-    buttonRow([
       panelButton("＋新建任务", { op: "form", kind: "new-task" }, "primary"),
       panelButton("改任务说明", { op: "form", kind: "pool-edit" }),
-      panelButton("撤销推进", { op: "form", kind: "pool-undo" }),
-      panelButton("任务换池", { op: "form", kind: "pool-move" }),
     ]),
     buttonRow([
       panelButton("移入任务集", { op: "form", kind: "task-move" }),
       panelButton("移出任务集", { op: "form", kind: "task-leave" }),
       panelButton("任务改名", { op: "form", kind: "task-rename" }),
-      panelButton("删除任务", { op: "form", kind: "task-delete" }),
     ]),
     buttonRow([
+      panelButton("删除任务", { op: "form", kind: "task-delete" }),
       panelButton("最近删除", { op: "trash-list" }),
       panelButton("草稿入池", { op: "draft-open" }),
       panelButton("同步需求池", { op: "pool-sync" }),
@@ -58,18 +51,19 @@ function tasksRows(): Array<Record<string, unknown>> {
   ];
 }
 
-/** 版本页：清单、新建、关闭、完成 */
-function versionsRows(options: { cwd?: string }): Array<Record<string, unknown>> {
+/**
+ * 发版页：按任务集发版。
+ *
+ * 2026-12-09 口径：发版只认任务集，不再有「版本」这层对象 —— 选集 → 自动归档上线 →
+ * 集内全部已发生产才算发完并关闭集；还剩规划中/分析中/开发中会阻塞并列清单。
+ */
+function releaseRows(options: { cwd?: string }): Array<Record<string, unknown>> {
   const rows: Array<Record<string, unknown>> = [
-    buttonRow([
-      panelButton("新建版本", { op: "form", kind: "version-new" }),
-      panelButton("关闭版本", { op: "form", kind: "version-close" }),
-      panelButton("完成版本", { op: "form", kind: "version-complete" }, "primary"),
-    ]),
+    buttonRow([panelButton("发版并关闭任务集", { op: "form", kind: "version-complete" }, "primary")]),
   ];
-  // 版本清单卡片要工作区根才能在回调里定位需求池；没有 cwd 就不出这个按钮
+  // 集清单卡片要工作区根才能在回调里定位需求池；没有 cwd 就不出这个按钮
   if (options.cwd) {
-    rows.push(buttonRow([panelButton("版本清单与发版审查", { op: "versions", cwd: options.cwd })]));
+    rows.push(buttonRow([panelButton("任务集清单与发版审查", { op: "versions", cwd: options.cwd })]));
   }
   return rows;
 }
@@ -83,7 +77,6 @@ function collectionsRows(): Array<Record<string, unknown>> {
       panelButton("集改名", { op: "form", kind: "collection-rename" }),
       panelButton("删除任务集", { op: "form", kind: "collection-delete" }),
     ]),
-    buttonRow([panelButton("集内任务整体换池", { op: "form", kind: "collection-move" })]),
   ];
 }
 
@@ -100,7 +93,7 @@ function settingsRows(): Array<Record<string, unknown>> {
 
 /** 某一页的二级操作区（不含一级菜单、统计、提示条、结果区、表单） */
 export function pageRows(page: PoolPanelPage, options: { cwd?: string } = {}): Array<Record<string, unknown>> {
-  if (page === "versions") return versionsRows(options);
+  if (page === "versions") return releaseRows(options);
   if (page === "collections") return collectionsRows();
   if (page === "settings") return settingsRows();
   // 默认页就是任务页：面板一打开（以及旧卡回调里页名不可识别时）都落到这里

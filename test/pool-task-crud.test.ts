@@ -239,7 +239,7 @@ test("TC-POOL-122 详情视图：正文含关键字段，规划中给四个操�
   assert.match(String(missing.error), /回收站/);
 });
 
-test("TC-POOL-123 集内明细：跨阶段列出，规划中带推进/移集/删除、已推进给详情+删除", () => {
+test("TC-POOL-123 集内明细：跨阶段列出，两种阶段都是详情/移集/删除", () => {
   const { root } = makeWorkspace();
   assert.equal(ensureCollection(root, "跨阶段集", new Date()).ok, true);
   addTask(root, "规划中的集内任务", "跨阶段集");
@@ -250,15 +250,15 @@ test("TC-POOL-123 集内明细：跨阶段列出，规划中带推进/移集/删
   const taskRows = items.filter((item) => item.kind === "task");
   assert.equal(taskRows.length, 2, "规划中与已推进都要列出来");
   assert.ok(String(view.title).includes("2 条"));
-  // 渲染后每行右侧与标题同一行放按钮：规划中四个（详情/推进/移入任务集/删除），
-  // 已推进（测试中）两个（详情/删除）—— 测试中改归属会让版本台账漏项，不摆移集按钮
+  // 渲染后每行右侧与标题同一行放按钮：2026-12-09 起归集与阶段无关，
+  // 规划中与已推进（测试中）都是 详情/移入任务集/删除 三只
   const elements = (viewPanel(view) as any).elements as any[];
   const rowButtonOps = elements
     .filter((el: any) => el.tag === "column_set" && el.columns?.[1]?.elements?.[0]?.tag === "button")
     .map((el: any) => (el.columns[1].elements as any[]).map((btn: any) => btn.behaviors[0].value.op));
   assert.deepEqual(rowButtonOps, [
-    ["task-detail", "push-one", "form", "task-delete-pick"],
-    ["task-detail", "task-delete-pick"],
+    ["task-detail", "form", "task-delete-pick"],
+    ["task-detail", "form", "task-delete-pick"],
   ]);
 
   const empty = buildCollectionDetailView(root, "没这个集");

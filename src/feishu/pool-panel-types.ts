@@ -52,8 +52,8 @@ export type PoolPanelPage = "tasks" | "versions" | "collections" | "settings";
 
 /** 一级分组的顺序、文案与一句用途说明（hint 渲染成二级操作区上方的分组标题） */
 export const POOL_PANEL_PAGES: ReadonlyArray<{ page: PoolPanelPage; label: string; hint: string }> = [
-  { page: "tasks", label: "任务", hint: "清单、建任务、改说明、换池、归集、同步" },
-  { page: "versions", label: "版本", hint: "新建 / 关闭 / 完成版本，发版审查" },
+  { page: "tasks", label: "任务", hint: "清单、建任务、改说明、归集、同步" },
+  { page: "versions", label: "发版", hint: "按任务集发版：自动归档上线、最后关闭任务集" },
   { page: "collections", label: "任务集", hint: "任务集分组本身，不归属任何池" },
   { page: "settings", label: "设置", hint: "阶段固定 @ 人、命令说明" },
 ];
@@ -145,9 +145,10 @@ export type PoolPanelViewItem =
 /**
  * 一行任务右侧的按钮。
  *
- * 2026-12-06 黄智样要求「全部任务列表里每条都有移动任务集的能力 + 删除功能」：
- * 规划中给 详情 / 推进到版本 / 移入任务集 / 删除；已推进任务给 详情 / 移入任务集（仅分析中、开发中，
- * 测试中与待发布改归属会让版本台账漏项，与详情页同一道门禁）/ 删除（所有阶段都给，进回收站可恢复）。
+ * 2026-12-06 黄智样要求「全部任务列表里每条都有移动任务集的能力 + 删除功能」。
+ * 2026-12-09 黄智样定「归集与阶段无关，只是把任务放进一个管理中心」：
+ * 行内按钮统一为 详情 / 移入任务集（所有阶段）/ 删除（所有阶段，进回收站可恢复）；
+ * 「推进到版本」随推进按钮一刀切退役（阶段推进只走对话，不再给按钮）。
  *
  * 为什么行内按钮数要克制：卡片 2.0 单卡元素上限 200（超了 400 / ErrCode 11310），
  * 一行 = column_set + 两列 + 文字 + N 个按钮 = 4 + N 个元素，每页条数由 `LIST_PAGE_SIZE` 压死。
@@ -157,16 +158,13 @@ export function taskRowButtons(
   /** 任务所在阶段目录名（`规划中` / `分析中` / `开发中` / `测试中` / `待发布`） */
   stage: string,
 ): Array<{ label: string; action: Record<string, unknown> }> {
-  // 字面量而不 import `PLANNING_STAGE_DIR`：本文件与 requirement-pool 互相引用会成环（见文件头说明）
-  const planning = stage === "规划中";
+  // 2026-12-09 起行内按钮不再按阶段区分（归集与阶段无关），stage 参数保留给后续「阶段」标签用
+  void stage;
   const buttons: Array<{ label: string; action: Record<string, unknown> }> = [
     { label: "详情", action: { op: "task-detail", id } },
   ];
-  if (planning) buttons.push({ label: "推进到版本", action: { op: "push-one", id } });
-  // 分析中/开发中可改集；测试中/待发布改归属会让版本台账漏项（同详情页 canRegroup 门禁）
-  if (planning || stage === "分析中" || stage === "开发中") {
-    buttons.push({ label: "移入任务集", action: { op: "form", kind: "task-move", presetTaskId: id } });
-  }
+  // 归集不改阶段：任何阶段都可移入/更换任务集（旧实现把测试中、待发布挡在外面，已取消）
+  buttons.push({ label: "移入任务集", action: { op: "form", kind: "task-move", presetTaskId: id } });
   // 删除对所有阶段开放：整目录进回收站（可恢复），需求群不随删除解散
   buttons.push({ label: "删除", action: { op: "task-delete-pick", id } });
   return buttons;

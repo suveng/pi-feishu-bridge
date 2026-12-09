@@ -19,7 +19,7 @@ import {
   applyCollectionDelete,
   applyCollectionRename,
 } from "./collection-provision.ts";
-import { completeVersionWithNotice } from "./release-complete.ts";
+import { completeCollectionWithNotice, completeVersionWithNotice } from "./release-complete.ts";
 import { undoTaskWithNotice } from "./undo-notice.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { FeishuTransport } from "./transport.ts";
@@ -77,22 +77,31 @@ export async function submitArgForm(input: {
     return;
   }
   const requesterName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
-  // 关闭版本要校验「全部已发生产」并播报到运营群：与文本命令走同一条异步路径
+  // 发版关闭要校验集内全部已发生产并播报到运营群：与文本命令走同一条异步路径。
+  // 2026-12-09 起关闭对象是任务集（不再是「版本」这个独立对象）：
+  // `version-close` 只为旧文本命令兼容保留，面板与表单只会提交 `version-complete`。
   if (parsed.kind === "version-close" || parsed.kind === "version-complete") {
-    const version = parsed.version;
+    const collection = parsed.version;
     const runClose = () =>
-      completeVersionWithNotice({
-        transport,
-        cwd: formCwd,
-        version,
-        operatorOpenId: action.operatorOpenId,
-        operatorName: requesterName,
-        force: parsed.kind === "version-complete" ? parsed.force : false,
-        forceReason:
-          parsed.kind === "version-complete" && parsed.force ? "表单提交带 --force 关闭空版本" : undefined,
-      });
+      parsed.kind === "version-complete"
+        ? completeCollectionWithNotice({
+            transport,
+            cwd: formCwd,
+            collection,
+            operatorOpenId: action.operatorOpenId,
+            operatorName: requesterName,
+            force: parsed.force,
+            forceReason: parsed.force ? "表单提交带 --force 关闭空任务集" : undefined,
+          })
+        : completeVersionWithNotice({
+            transport,
+            cwd: formCwd,
+            version: collection,
+            operatorOpenId: action.operatorOpenId,
+            operatorName: requesterName,
+          });
     // 面板模式：先把卡刷成「处理中」，跑完再 patch 回同一张卡。
-    // 关版本要翻目录、可能翻页找播报群，等它完成会顶到飞书回调超时。
+    // 关任务集要翻目录、可能翻页找播报群，等它完成会顶到飞书回调超时。
     if (panelRoot) {
       void runClose()
         .then((text) =>
@@ -101,42 +110,42 @@ export async function submitArgForm(input: {
             renderPoolPanel(panelRoot, {
               page: panelPage,
               cwd: formCwd,
-              view: { title: `版本 ${version} 关闭结果`, content: text },
+              view: { title: `任务集 ${collection} 关闭结果`, content: text },
             }),
           ),
         )
         .catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
-          debugLog("feishu.release.arg_form_complete_failed", { version, error: message });
+          debugLog("feishu.release.arg_form_complete_failed", { collection, error: message });
           return transport.updateCard(
             action.messageId,
             renderPoolPanel(panelRoot, {
               page: panelPage,
               cwd: formCwd,
-              notice: { level: "error", content: `关闭版本 ${version} 失败：${message}` },
+              notice: { level: "error", content: `关闭任务集 ${collection} 失败：${message}` },
             }),
           );
         });
-      debugLog("feishu.release.arg_form_complete", { version, panel: true });
+      debugLog("feishu.release.arg_form_complete", { collection, panel: true });
       return renderPoolPanel(panelRoot, {
         page: panelPage,
         cwd: formCwd,
         notice: {
           level: "info",
-          content: `正在关闭版本 ${version}，完成后结果刷新在这张卡片里，并播报到运营群。`,
+          content: `正在关闭任务集 ${collection}，完成后结果刷新在这张卡片里，并播报到运营群。`,
         },
       });
     }
     // 先回执再跑：慢的时候用户会以为按钮没生效。后台跑不 await：卡片回调同步返回。
-    await transport.sendText(action.chatId, `正在处理版本 ${version} 的关闭，完成后会在这里回执并播报到运营群。`);
+    await transport.sendText(action.chatId, `正在处理任务集 ${collection} 的发版关闭，完成后会在这里回执并播报到运营群。`);
     void runClose()
       .then((text) => transport.sendText(action.chatId ?? "", text))
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        debugLog("feishu.release.arg_form_complete_failed", { version, error: message });
-        return transport.sendText(action.chatId ?? "", `关闭版本 ${version} 失败：${message}`);
+        debugLog("feishu.release.arg_form_complete_failed", { collection, error: message });
+        return transport.sendText(action.chatId ?? "", `关闭任务集 ${collection} 失败：${message}`);
       });
-    debugLog("feishu.release.arg_form_complete", { version });
+    debugLog("feishu.release.arg_form_complete", { collection });
     return;
   }
   // 归集 / 集改名 / 删集要建群、改群名、发群说明：runPoolCommand 是同步纯文本，这三条走异步编排层。

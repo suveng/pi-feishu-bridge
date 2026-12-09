@@ -111,7 +111,7 @@ test.after(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 
-test("TC-POOL-97 清单每行标题同一行给四个按钮（详情/推进/移入任务集/删除）", async () => {
+test("TC-POOL-97 清单每行标题同一行给三个按钮（详情/移入任务集/删除）", async () => {
   const root = makePoolWithTasks(2);
   const card = await listPanel(root, parsePoolPanelActionValue({ op: "list" })!);
   const panel = panelOf(card);
@@ -121,12 +121,12 @@ test("TC-POOL-97 清单每行标题同一行给四个按钮（详情/推进/移�
     assert.ok(row.text.match(/^\d+\. R-/), "行首是序号 + 需求ID");
     assert.deepEqual(
       row.buttons.map((btn) => btn.text.content),
-      ["详情", "推进到版本", "移入任务集", "删除"],
-      "按钮与标题同一行，且顺序固定（2026-12-06 起加「移入任务集」）",
+      ["详情",  "移入任务集", "删除"],
+      "按钮与标题同一行，且顺序固定（2026-12-09 起推进按钮退役，归集对所有阶段开放）",
     );
     assert.deepEqual(
       row.buttons.map((btn) => btn.behaviors[0].value.op),
-      ["task-detail", "push-one", "form", "task-delete-pick"],
+      ["task-detail", "form", "task-delete-pick"],
     );
   }
   // 按钮里带的任务ID 必须真存在于规划中
@@ -262,7 +262,7 @@ test("TC-POOL-129 已推进的任务也出现在「全部任务」里：标阶�
   assert.ok(planningRow && planningRow.text.startsWith("1. "), "规划中仍从 1 开始编号");
   assert.deepEqual(
     planningRow!.buttons.map((btn) => btn.text.content),
-    ["详情", "推进到版本", "移入任务集", "删除"],
+    ["详情",  "移入任务集", "删除"],
   );
 });
 
@@ -320,7 +320,7 @@ test("TC-POOL-132 集内明细每页 5 条并给上一页/下一页，能翻到�
   assert.ok(String(rows[0].text).startsWith("1. "), String(rows[0].text));
   assert.deepEqual(
     (rows[0].buttons as any[]).map((btn) => btn.label),
-    ["详情", "推进到版本", "移入任务集", "删除"],
+    ["详情",  "移入任务集", "删除"],
     "集内行也要能在标题同一行推进/移集/删除",
   );
   assert.ok(

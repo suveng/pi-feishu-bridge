@@ -192,10 +192,15 @@ function fakeTransport() {
   return { transport, calls };
 }
 
-test("TC-F-RELEASE-002-43 表单提交关闭版本：先回执、写 closed_by、播报到运营群", async () => {
+test("TC-F-RELEASE-002-43 表单提交发版关闭任务集：先回执、写 closed_by、播报到运营群", async () => {
   const { cwd, root } = makeWorkspace();
-  writeFileSync(join(root, "版本.json"), JSON.stringify([{ name: "1.0", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" }]), "utf8");
-  addNeed(root, "已发生产", "R-OK", { version: "1.0" });
+  // 2026-12-09 起关闭对象是任务集：登记表换成 任务集.json，任务归属只认 collection
+  writeFileSync(
+    join(root, "任务集.json"),
+    JSON.stringify([{ name: "1.0", created_at: "2026-12-01T00:00:00.000Z", state: "活跃" }]),
+    "utf8",
+  );
+  addNeed(root, "已发生产", "R-OK", { collection: "1.0" });
   const { transport, calls } = fakeTransport();
   const handler = createCardActionHandler(
     {} as ConversationRuntime,
@@ -206,22 +211,30 @@ test("TC-F-RELEASE-002-43 表单提交关闭版本：先回执、写 closed_by�
   await handler({
     chatId: "oc_me",
     operatorOpenId: "ou_boss",
-    value: { op: "arg-form", form: "version-close", cwd },
+    value: { op: "arg-form", form: "version-complete", cwd },
     formValue: { v1: "1.0" },
   } as any);
 
-  // 关版本是后台任务（回调不 await），等它把回执与播报都发出来
+  // 发版关闭是后台任务（回调不 await），等它把回执与播报都发出来
   const textsOf = () =>
-    calls.filter((call) => call.url === "/open-apis/im/v1/messages").map((call) => String(JSON.parse(String(call.data?.content)).text));
-  for (let i = 0; i < 200 && !textsOf().some((text) => text.startsWith("版本 1.0 已完成")); i += 1) {
+    calls
+      .filter((call) => call.url === "/open-apis/im/v1/messages")
+      .map((call) => String(JSON.parse(String(call.data?.content)).text));
+  for (let i = 0; i < 200 && !textsOf().some((text) => text.startsWith("任务集「1.0」已关闭")); i += 1) {
     await new Promise((resolve) => setImmediate(resolve));
   }
   const messages = textsOf();
-  assert.match(messages[0], /正在处理版本 1\.0 的关闭/, "先回执：翻目录 + 翻页找群可能要几秒");
+  assert.match(messages[0], /正在处理任务集 1\.0 的发版关闭/, "先回执：翻目录 + 翻页找群可能要几秒");
   assert.ok(messages.some((text) => text.startsWith('<at user_id="all">所有人</at>')), "关闭成功要播报");
-  assert.ok(messages.at(-1)?.startsWith("版本 1.0 已完成"), "回执要说清结果");
+  // 回执文案是 `任务集「1.0」 已关闭（1 个需求全部上线）`：集名与「已关闭」之间有一个空格
+  assert.ok(
+    Boolean(messages.at(-1)?.startsWith("任务集「1.0」")) &&
+      Boolean(messages.at(-1)?.includes("已关闭")) &&
+      Boolean(messages.at(-1)?.includes("全部上线")),
+    `回执要说清结果：${JSON.stringify(messages)}`,
+  );
 
-  const record = (JSON.parse(readFileSync(join(root, "版本.json"), "utf8")) as any[])[0];
+  const record = (JSON.parse(readFileSync(join(root, "任务集.json"), "utf8")) as any[])[0];
   assert.equal(record.state, "已关闭");
   assert.equal(record.closed_by, "ou_boss", "操作人要落盘，出问题才知道找谁");
   assert.ok(record.closed_at);

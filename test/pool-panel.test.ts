@@ -152,7 +152,7 @@ test("TC-POOL-30 面板任务页：四页导航 + 操作按钮，表单只作为
     "只默认展开当前页",
   );
   assert.ok(String(panels[0].header.title.content).startsWith("**任务** · "), String(panels[0].header.title.content));
-  // 任务页把「池子命令」全换成了按钮：看三个清单 / 推进 / 建改换池 / 归集 / 草稿 / 同步
+  // 任务页把「池子命令」全换成了按钮（2026-12-09 起：清单 / 建 / 改说明 / 归集 / 草稿 / 同步）
   const rows = (panels[0].elements as any[]).filter((el) => el.tag === "column_set");
   assert.ok(rows.length >= 3, "任务页至少三行操作按钮");
   const ops = rows
@@ -160,21 +160,16 @@ test("TC-POOL-30 面板任务页：四页导航 + 操作按钮，表单只作为
     .flatMap((col: any) => col.elements)
     .map((btn: any) => btn.behaviors[0].value.op);
   assert.deepEqual(ops, [
+    // 行1：看全部任务 / ＋新建任务 / 改任务说明
     "list",
-    "list",
-    "list",
-    "push-card",
-    // 行2：新建 / 改说明 / 撤销推进 / 换池
+    "form",
+    "form",
+    // 行2：移入集 / 移出集 / 改名
     "form",
     "form",
     "form",
+    // 行3：删除 / 最近删除 / 草稿入池 / 同步
     "form",
-    // 行3：移入集 / 移出集 / 改名 / 删除（2026-12-03 补齐单任务 CRUD）
-    "form",
-    "form",
-    "form",
-    "form",
-    // 行4：最近删除 / 草稿入池 / 同步
     "trash-list",
     "draft-open",
     "pool-sync",
@@ -444,7 +439,7 @@ test("TC-POOL-40 面板回调就地刷新：建任务/看清单都返回面板�
     (el: any) => el.tag === "collapsible_panel" && el.element_id === "pool_panel_view",
   );
   assert.ok(panel, "清单必须放在折叠面板里");
-  // 2026-12-04 起清单是「标题占左列、操作按钮同一行放右列」：详情/推进/移入任务集/删除
+  // 2026-12-04 起清单是「标题占左列、操作按钮同一行放右列」：2026-12-09 起为 详情/移入任务集/删除
   const taskRow = (panel.elements as any[]).find(
     (el: any) => el.tag === "column_set" && el.columns?.[0]?.elements?.[0]?.tag === "markdown",
   );
@@ -452,7 +447,7 @@ test("TC-POOL-40 面板回调就地刷新：建任务/看清单都返回面板�
   const rowButtons = taskRow.columns[1].elements as any[];
   assert.deepEqual(
     rowButtons.map((btn: any) => btn.behaviors[0].value.op),
-    ["task-detail", "push-one", "form", "task-delete-pick"],
+    ["task-detail", "form", "task-delete-pick"],
   );
   assert.ok(String(panel.header.title.content).includes("全部任务"));
 
