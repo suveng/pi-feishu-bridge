@@ -72,7 +72,9 @@ const TITLE_DETAIL_CHARS = 30;
 const STRUCTURED_ARG_CHARS = 40;
 /** 命令行工具的上限：手机上 200 字命令会占满整屏，后半段多是参数噪音 */
 const COMMAND_TOOL_CHARS = 60;
-/** 参数是一整篇结构化 JSON 的工具：自己拼摘要，绝不打印原始 JSON */
+/** 参数是一整篇结构化 JSON 的工具：自己拼摘要，绝不打印原始 JSON。
+ *  `ask_user_question` 是兼容层：桥接提示词优先 feishu_ask，但装了走 ctx.ui.select/input 的
+ *  问卷扩展时它仍可能被调用并正常出卡片，所以摘要逻辑要一并覆盖。 */
 const STRUCTURED_ARG_TOOLS = new Set(["feishu_ask", "ask_user_question"]);
 /** 委派类工具：最有用的信息是「谁去干 + 干什么」 */
 const DISPATCH_ARG_TOOLS = new Set(["subagent"]);
