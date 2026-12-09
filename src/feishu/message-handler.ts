@@ -24,10 +24,6 @@ import {
 } from "./requirement-pool.ts";
 import { renderPoolPanel, renderTaskListPanel } from "./pool-panel-actions.ts";
 import type { PoolPanelPage } from "./pool-panel-types.ts";
-import { buildPoolIntentCard } from "./nl-pool-card.ts";
-import { parsePoolIntent } from "./nl-pool-intent.ts";
-import { readCollections } from "./collections.ts";
-import { openVersionNames } from "./versions.ts";
 import { applyGroupStageAvatar, avatarCachePath } from "./group-stage.ts";
 import {
   buildAnnouncementText,

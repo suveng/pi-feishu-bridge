@@ -24,7 +24,6 @@ function walk(node: unknown, visit: (n: Card) => void): void {
 
 const CARD_CTX = {
   collections: [{ name: "v1.3.5" }],
-  versions: ["1.3.7", "1.3.6"],
   sessionKind: "p2p" as const,
   cwd: "/tmp/workspace",
 };
@@ -173,47 +172,38 @@ function optionLabels(field: Card): string[] {
   );
 }
 
-test("版本字段：已有版本走下拉，识别到的新版本走输入框", () => {
+test("卡片只填任务集与拉群：池与版本控件已退役", () => {
   const card = buildPoolIntentCard(
-    { desc: "x", pool: "版本池", version: "1.3.8", wantGroup: false, source: "" },
+    { desc: "x", pool: "版本池", collection: "1.3.6", wantGroup: true, source: "" },
     CARD_CTX,
   );
-  const select = findField(card, "nl_version");
-  const input = findField(card, "nl_version_input");
-  assert.ok(select, "必须有版本下拉");
-  assert.ok(input, "必须有新版本号输入框");
-  assert.equal(select.initial_option, "__skip__", "识别到的新版本不该塞进下拉，否则与输入框重复");
-  assert.equal(input.default_value, "1.3.8", "识别到的新版本要预填进输入框");
-  assert.ok(!optionValues(select).includes("1.3.8"), "新版本号不进下拉选项");
+  assert.ok(findField(card, "nl_collection"), "任务集下拉必须在");
+  assert.ok(findField(card, "nl_group"), "拉群选择必须在");
+  assert.equal(findField(card, "nl_version"), undefined, "版本下拉已退役");
+  assert.equal(findField(card, "nl_version_input"), undefined, "版本号输入框已退役");
+  assert.equal(findField(card, "nl_pool"), undefined, "池下拉已退役");
 });
 
-test("版本归一：识别 1.3.6 命中已登记 v1.3.6 时下拉预选登记名，不预填新版本号", () => {
-  const card = buildPoolIntentCard(
-    { desc: "x", pool: "版本池", version: "1.3.6", wantGroup: false, source: "" },
-    { ...CARD_CTX, versions: ["v1.3.6"] },
-  );
-  const select = findField(card, "nl_version")!;
-  assert.equal(select.initial_option, "v1.3.6");
-  assert.ok(optionValues(select).includes("v1.3.6"), "initial_option 必须在 options 里");
-  const input = findField(card, "nl_version_input")!;
-  assert.equal(input.default_value, undefined, "已命中已有版本时不该预填新版本号");
-});
-
-test("读表单：新版本号输入框优先于下拉", () => {
-  const typed = readPoolIntentForm({ nl_desc: "x", nl_version: "v1.3.6", nl_version_input: "1.4.0" });
-  assert.equal(typed?.version, "1.4.0");
-  const picked = readPoolIntentForm({ nl_desc: "x", nl_version: "v1.3.6", nl_version_input: "" });
-  assert.equal(picked?.version, "v1.3.6");
-  const neither = readPoolIntentForm({ nl_desc: "x", nl_version: "__skip__", nl_version_input: "" });
-  assert.equal(neither?.version, undefined);
-});
-
-test("任务集选项带后缀：版本号形态的集名要写明不是版本", () => {
+test("任务集选项带后缀：版本号形态的集名要写明是任务集", () => {
   const card = buildPoolIntentCard(
     { desc: "x", pool: "版本池", collection: "v1.3.5", wantGroup: false, source: "" },
     CARD_CTX,
   );
   const select = findField(card, "nl_collection")!;
   const labels = optionLabels(select);
-  assert.ok(labels.includes("v1.3.5（任务集，不是版本）"), `实际选项：${labels.join(" | ")}`);
+  assert.ok(labels.includes("v1.3.5（任务集）"), `实际选项：${labels.join(" | ")}`);
+});
+
+test("入口 D：群内「记一个需求」不带任务集也触发登记卡", () => {
+  const intent = parsePoolIntent("记一个需求：水果机换天丢局还没修");
+  assert.ok(intent, "记录类口令必须弹卡");
+  assert.equal(intent.collection, undefined, "没写任务集就是空，交给卡片下拉补");
+  assert.equal(intent.wantGroup, false);
+
+  const other = parsePoolIntent("这个需求登记一下：后台任务列表缺少排序");
+  assert.ok(other, "「需求 … 登记一下」也要命中");
+
+  // 只是聊到「需求」两个字不算下单
+  assert.equal(parsePoolIntent("这个需求是运营提的"), undefined);
+  assert.equal(parsePoolIntent("需求文档在哪"), undefined);
 });

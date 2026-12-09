@@ -46,8 +46,18 @@ const META_HINTS = [
 const ACTION_PATTERN =
   /(?:建|新建|创建)[^。；;，,]{0,4}(?:任务|需求|缺陷|bug|BUG|单)(?!池|集|列表|面板)|(?:加|提|报|开|录入|登记)[^。；;，,]{0,3}(?:一|个|条|到|进)[^。；;，,]{0,4}(?:任务|需求|缺陷|bug|BUG|单)|拉群|建群|开群|拉个群|推进到/;
 
-/** 结构词：必须出现「池 / 集 / 版本」这类能预填的字段，否则不值得弹卡片 */
+/** 结构词：出现「任务集」这类能预填的字段，就不必依赖下面的记录类说法 */
 const STRUCTURE_PATTERN = /(任务集|任务集合|版本池|临时池|版本\s*[A-Za-z0-9._-]{1,20})/;
+
+/**
+ * 入口 D（2026-12-09 黄智样要求）：需求群里产出需求后，一句「记一个需求 / 登记一下这个需求」
+ * 就该弹登记卡，不需要同时说出任务集名。
+ *
+ * 门槛仍要严：只有「记录类动词 + 需求/任务」紧邻出现才算，闲聊里提到「需求」不会触发；
+ * 放在疑问词与元话语词拦截之后，与其它下单句同一套过滤。
+ */
+const RECORD_PATTERN =
+  /(?:记一下|记录一下|记个|记一个|记下|登记一下|登记|录入一下)[^。；;，,]{0,8}(?:需求|任务|缺陷|bug|BUG)|(?:需求|任务|缺陷|bug|BUG)[^。；;，,]{0,6}(?:记一下|记录一下|登记一下|录入一下|记个|记下)/;
 
 /** 任务集名里不允许出现的字符（空白与标点） */
 const NAME_STOP = /[\s，,。；;、:：/\\|()（）【】\[\]"'“”‘’]/;
@@ -157,8 +167,10 @@ export function parsePoolIntent(text: string): PoolIntent | undefined {
   if (QUESTION_HINTS.some((hint) => raw.includes(hint))) return undefined;
   // 元话语（改插件 / 讲口径 / 否定句）先拦：这类句子常同时含动作词与结构词，误判代价最高
   if (META_HINTS.some((hint) => raw.includes(hint))) return undefined;
-  if (!ACTION_PATTERN.test(raw)) return undefined;
-  if (!STRUCTURE_PATTERN.test(raw)) return undefined;
+  // 结构词优先：说了任务集/版本就按原口径走；没说但命中「记一个需求」这类明确口令，也允许弹卡
+  const recordLike = RECORD_PATTERN.test(raw);
+  if (!ACTION_PATTERN.test(raw) && !recordLike) return undefined;
+  if (!STRUCTURE_PATTERN.test(raw) && !recordLike) return undefined;
 
   const collection = extractCollection(raw);
   const version = extractVersion(raw, collection);
