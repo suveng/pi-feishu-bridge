@@ -23,6 +23,8 @@ import {
   readInstanceConfig,
 } from "../../feishu/instances.ts";
 import { FeishuMessageHandler } from "../../feishu/message-handler.ts";
+import { migrateCollections } from "../../feishu/collection-migrate.ts";
+import { poolRootOf } from "../../feishu/requirement-pool.ts";
 import { runSetup, uiConfirm } from "./setup.ts";
 import {
   RUNTIME_CONFIG_KEYS,
@@ -464,6 +466,9 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
       gatewayLock.startHeartbeat();
       await gatewayLock.update("connected");
       updateStatus("connected");
+      // 任务集口径迁移（2026-12-09）：版本.json → 同名任务集、manifest.version → collection、补默认「临时任务集」。
+      // 幂等、只记日志：迁移失败绝不能拖垮飞书连接，用户还能用 /pool-migrate 兜底。
+      runPoolMigrationOnStart();
       // 拿到网关锁 = 本进程是这份实例的唯一拥有者，定时任务只能在这里跑（否则多副本会重复触发）。
       scheduler.start();
       // 刚接过网关锁 = 很可能是一次 /restart 的结果：把上一张「重启中」卡片改成终态。
@@ -476,6 +481,26 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
       gatewayLock = undefined;
       transport = undefined;
       throw error;
+    }
+  }
+
+  /** 启动时跑一次任务集迁移；不抛错、不阻塞连接 */
+  function runPoolMigrationOnStart(): void {
+    try {
+      const poolRoot = poolRootOf(process.cwd());
+      if (!poolRoot) return;
+      const result = migrateCollections(poolRoot, new Date());
+      debugLog("feishu.collection.migrated", {
+        createdCollections: result.createdCollections,
+        closedCollections: result.closedCollections,
+        movedTasks: result.movedTasks,
+        failed: result.failedTasks.length,
+      });
+      if (result.failedTasks.length > 0) {
+        console.error(`[feishu] 任务集迁移有 ${result.failedTasks.length} 条失败：${result.failedTasks.map((item) => item.id).join("、")}`);
+      }
+    } catch (error) {
+      console.error(`[feishu] 任务集迁移失败：${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
