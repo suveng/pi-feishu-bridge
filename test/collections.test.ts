@@ -83,8 +83,9 @@ test("TC-POOL-20 建任务集：重复建不报错，集记录上不再有池归
   assert.equal(readCollections(root).length, 1);
   const record = findCollection(root, "1.4.0");
   assert.ok(record);
-  // 集只记名字与创建时间：老数据里的 pool 字段读出来会被丢掉
-  assert.deepEqual(Object.keys(record).sort(), ["created_at", "name"]);
+  // 集只记名字、创建时间与状态：老数据里的 pool 字段读出来会被丢掉；新建的集一律「活跃」
+  assert.deepEqual(Object.keys(record).sort(), ["created_at", "name", "state"]);
+  assert.equal(record.state, "活跃");
   // 空名字与超长名字直接拒
   assert.equal(ensureCollection(root, "   ", NOW).ok, false);
   assert.equal(ensureCollection(root, "长".repeat(31), NOW).ok, false);
