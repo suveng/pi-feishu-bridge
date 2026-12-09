@@ -15,6 +15,7 @@ import { CHILD_SESSION_ENV, ensureRoot, loadConfig, readJson, STATE_PATH, writeJ
 import { debugLog } from "../../feishu/debug.ts";
 import { ExternalCardController, type ExternalCardOpener } from "../../feishu/external-card.ts";
 import { isNoticeStage, type NoticeStage } from "../../feishu/stage-notice.ts";
+import { FEISHU_SYSTEM_PROMPT_APPEND } from "./feishu-system-prompt.ts";
 import { waitForPrompt } from "../../feishu/prompt-timeout.ts";
 import type { ResumeScope, ResumeSessionPage } from "../../feishu/cards.ts";
 import type { ReplyCardSink } from "../../feishu/reply-card.ts";
@@ -1284,14 +1285,10 @@ export class PiConversationRuntime implements ConversationRuntime {
     const loader = new DefaultResourceLoader({
       cwd: workspaceCwd,
       agentDir: getAgentDir(),
-      systemPromptOverride: (base) => {
-        const extra = "You are replying through Feishu/Lark. Keep answers concise and readable in chat. Do not use markdown tables. If you produced or saved an image file (screenshot, generated art, chart) and want the user to see it, put it on its own line as ![caption](/absolute/path/to/file.png) — the bridge uploads local images referenced this way and sends them as Feishu image messages (png/jpg/gif/webp/bmp, ≤10MB each, max 5 per reply). Relative paths resolve against the workspace cwd."
-          // 平台身份与工具选择：本仓库注入的提问工具是 feishu_ask，
-          // 不点名就会退回“回复 1A 2A”的纯文本选项
-          + " Platform: Feishu (飞书). When the user has to choose between options, call `ask_user_question` if it is available, otherwise call `feishu_ask` — both render clickable Feishu card buttons. Never type options as plain text like '回复 1A 2A', and never tell the user to reply with letters."
-          + " Any extension dialog (ctx.ui.select / input / confirm) is also rendered as a Feishu card automatically, so option-asking extensions work here just like in the terminal.";
-        return base?.trim() ? `${base}\n\n${extra}` : extra;
-      },
+      systemPromptOverride: (base) =>
+        base?.trim()
+          ? `${base}\n\n${FEISHU_SYSTEM_PROMPT_APPEND}`
+          : FEISHU_SYSTEM_PROMPT_APPEND,
     });
 
     const previousChildEnv = process.env[CHILD_SESSION_ENV];
