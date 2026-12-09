@@ -44,11 +44,10 @@ test.after(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 
-test("TC-POOL-36 版本命令解析：/version-new、/version-close 各只接受一个参数", () => {
-  assert.deepEqual(parsePoolCommand("/version-new 1.4.0"), { kind: "version-new", version: "1.4.0" });
-  assert.deepEqual(parsePoolCommand("/version-close 1.4.0"), { kind: "version-close", version: "1.4.0" });
-  assert.deepEqual(parsePoolCommand("/version-new"), { kind: "form", form: "version-new" }, "缺版本号发参数卡片");
-  assert.equal(parsePoolCommand("/version-new 1.4.0 别的"), undefined, "多参数判非法");
+test("TC-POOL-36 版本命令已退役：无论带不带参数都只回指引", () => {
+  assert.deepEqual(parsePoolCommand("/version-new 1.4.0"), { kind: "retired", name: "version-new" });
+  assert.deepEqual(parsePoolCommand("/version-close 1.4.0"), { kind: "retired", name: "version-close" });
+  assert.deepEqual(parsePoolCommand("/version-new"), { kind: "retired", name: "version-new" });
   assert.equal(parsePoolCommand("version-new 1.4.0"), undefined, "必须带前导斜杠");
 });
 
@@ -193,7 +192,7 @@ test("TC-POOL-42 跨池清单与面板新按钮", () => {
 test("TC-POOL-43 新命令经 parseBotCommand 分发，且不抢 /req 与 /pool 前缀", () => {
   assert.deepEqual(parseBotCommand("/version-close 1.4.0"), {
     name: "requirement-pool",
-    command: { kind: "version-close", version: "1.4.0" },
+    command: { kind: "retired", name: "version-close" },
   });
   assert.deepEqual(parseBotCommand("/collection-rename 线上问题 线上bug"), {
     name: "requirement-pool",
@@ -224,7 +223,7 @@ test("TC-POOL-44 /pool-new 可显式指定池，缺省仍是临时池", () => {
 
   const { base } = makePool();
   const out = runPoolCommand(base, { kind: "new", pool: "版本池", desc: "指定池建任务" });
-  assert.ok(out.includes("已加入版本池"), out);
+  assert.ok(out.includes("已登记"), out);
   const tasks = readPoolTasks(join(base, "知识库", "需求池"), "版本池");
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0].pool, "版本池");

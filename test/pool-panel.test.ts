@@ -115,13 +115,13 @@ test("TC-POOL-29 /pool 与 /pool-undo 解析", () => {
   // 带多余参数不认；不带参数则发参数卡片（不再是「提示用法」）
   assert.equal(parsePoolCommand("/pool 额外"), undefined);
   assert.deepEqual(parsePoolCommand("/pool-undo"), { kind: "form", form: "pool-undo" });
-  assert.deepEqual(parsePoolCommand("/pool-move"), { kind: "form", form: "pool-move" });
+  assert.deepEqual(parsePoolCommand("/pool-move"), { kind: "retired", name: "pool-move" });
   assert.deepEqual(parsePoolCommand("/task-move"), { kind: "form", form: "task-move" });
-  assert.deepEqual(parsePoolCommand("/collection-move"), { kind: "form", form: "collection-move" });
+  assert.deepEqual(parsePoolCommand("/collection-move"), { kind: "retired", name: "collection-move" });
   assert.deepEqual(parsePoolCommand("/collection-rename"), { kind: "form", form: "collection-rename" });
   assert.deepEqual(parsePoolCommand("/collection-new"), { kind: "form", form: "collection-new" });
   // 只给一半参数仍然算非法（发卡片只发生在「完全没参数」时）
-  assert.equal(parsePoolCommand("/pool-move 3"), undefined);
+  assert.deepEqual(parsePoolCommand("/pool-move 3"), { kind: "retired", name: "pool-move" });
   assert.equal(parsePoolCommand("/task-move 3"), undefined);
   assert.equal(parsePoolCommand("pool"), undefined);
 });
@@ -133,8 +133,8 @@ test("TC-POOL-30 面板任务页：四页导航 + 操作按钮，表单只作为
   );
   assert.equal((card.header as any).title.content, "任务池面板");
   const json = JSON.stringify(card);
-  // 摘要里带四个数字
-  for (const expect of ["临时池 3 条", "版本池 5 条", "任务集 2 个", "未归集 4 条"]) {
+  // 摘要按新口径：任务总数 + 任务集数 + 未归集 + 规划中
+  for (const expect of ["任务 8 条", "任务集 2 个", "未归集 4 条"]) {
     assert.ok(json.includes(expect), `卡片缺少摘要「${expect}」`);
   }
   const elements = (card as any).body.elements as any[];
@@ -255,7 +255,7 @@ test("TC-POOL-34 撤销支持序号，且 runPoolCommand 直接可用", () => {
     mkdirSync(join(root, stage), { recursive: true });
   }
   const created = runPoolCommand(base, { kind: "new", pool: "临时池", desc: "按序号撤销" });
-  assert.ok(created.includes("已加入临时池"), created);
+  assert.ok(created.includes("已登记"), created);
   const pushed = runPoolCommand(base, { kind: "push", ids: ["1"], version: "1.5.0" });
   assert.ok(pushed.includes("已推进到"), pushed);
   const text = runPoolCommand(base, { kind: "undo", ref: "1" });
@@ -287,7 +287,8 @@ test("TC-POOL-35b 新建任务提示把序号指向真实命令（不出现 /poo
     mkdirSync(join(root, stage), { recursive: true });
   }
   const text = runPoolCommand(base, { kind: "new", pool: "临时池", desc: "测试提示语" });
-  assert.ok(text.includes("/pool-temp"), text);
+  assert.ok(text.includes("移入任务集"), text);
+  assert.equal(text.includes("/pool-temp"), false, "退役命令不该再出现在提示里");
   assert.equal(text.includes("/pool-list"), false, text);
 });
 

@@ -45,8 +45,9 @@ export const LIST_PAGE_SIZE = 5;
  * 序号只给规划中任务：`/pool-push 3`、`/task-move 2 X` 认的都是「规划中清单的第 3 条」，
  * 已推进任务不编号，避免把面板序号与命令序号搞成两套含义。
  */
-function taskRowText(index: number | undefined, task: PoolTask, showPool: boolean): string {
-  const pool = showPool ? ` · ${task.pool}` : "";
+function taskRowText(index: number | undefined, task: PoolTask, _showPool: boolean): string {
+  // 2026-12-09 池并入任务集：每行不再显示「· 临时池 / · 版本池」
+  const pool = "";
   const stage = task.stage === PLANNING_STAGE_DIR ? "" : ` · ${task.stage}`;
   const version = task.version ? ` · ${task.version}` : "";
   const collection = task.collection ? ` · ${task.collection}` : " · 未归集";
@@ -60,6 +61,7 @@ export function poolPanelStatsOf(root: string, tasks: PoolTask[]): PoolPanelStat
   return {
     tempCount: tasks.filter((t) => t.pool === "临时池").length,
     versionCount: tasks.filter((t) => t.pool === "版本池").length,
+    totalCount: tasks.length,
     collectionCount: collections.length,
     looseCount: tasks.filter((t) => !t.collection).length,
     planningCount: tasks.filter((t) => t.stage === PLANNING_STAGE_DIR).length,

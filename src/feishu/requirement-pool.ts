@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { writeFileAtomic } from "./atomic.ts";
 import type { ArgFormKind } from "./arg-forms.ts";
 import { debugLog } from "./debug.ts";
+import { migrateCollections } from "./collection-migrate.ts";
 import { clearPoolDraft, readPoolDraft } from "./pool-draft.ts";
 import { COMPLETE_COMMAND } from "./release-complete.ts";
 import { ensureVersion, isVersionClosed, readVersions, type VersionRecord } from "./versions.ts";
@@ -107,7 +108,14 @@ export type PoolCommand =
   /** `/pool-add [池] [任务集]`：把会话里存下的需求草稿落库成规划中任务 */
   | { kind: "add"; pool: PoolName; collection: string }
   /** `/pool-add` 不带参数：先看草稿再选池选集（卡片） */
-  | { kind: "draft-card" };
+  | { kind: "draft-card" }
+  /**
+   * 2026-12-09 退役的旧命令：池与版本并入任务集后，这些命令不再执行业务逻辑，
+   * 只回一句「现在该怎么做」的指引（见 RETIRED_POOL_COMMANDS）。
+   */
+  | { kind: "retired"; name: string }
+  /** `/pool-migrate`：手动重跑「版本 → 任务集」迁移（启动时已自动跑过一次，失败或回滚后兜底） */
+  | { kind: "migrate" };
 
 /** 池子任务记录：只带输出与推进需要的字段 */
 export type PoolTask = {
@@ -149,6 +157,25 @@ const POOL_COMMAND_NAMES = [
   "pool-add",
 ] as const;
 
+/**
+ * 退役命令 → 替代做法（2026-12-09 口径：池与版本概念并入任务集）。
+ *
+ * 为什么不物理删解析分支：命令还挂在 slash-commands 注册表里，用户手打时会进来，
+ * 直接返回 undefined 会让它被当成普通聊天文本发给大模型，用户得不到明确答复。
+ * 留一个「退役 + 指路」的分支，比删干净更安全；业务执行分支不再被走到。
+ */
+export const RETIRED_POOL_COMMANDS: Record<string, string> = {
+  "pool-temp": "池已并入任务集：任务面板的「任务」页就是全部任务，不需要按池切换。",
+  "pool-version": "池已并入任务集：任务集在面板「任务集」页查看。",
+  "pool-push":
+    "「推进到版本」已退役。归集请在面板点「移入任务集」（会自动建群）；推进阶段直接跟 KK 说「推进到开发中 / 测试中」。",
+  "pool-move": "任务换池已退役：所有任务都在同一个任务池里，用「移入任务集」调整归属即可。",
+  "collection-move": "集内整体换池已退役：任务集不再属于池，直接改集名或逐个任务归集。",
+  "version-list": "版本清单已退役：发版在面板「发版」页按任务集操作。",
+  "version-new": "版本概念已并入任务集：在面板「任务集」页点「＋新建任务集」即可。",
+  "version-close": "关闭版本已退役：面板「发版」页点「发版并关闭任务集」，集内任务全部上线后自动关闭。",
+};
+
 export function isPoolCommandName(name: string): boolean {
   return (POOL_COMMAND_NAMES as readonly string[]).includes(name);
 }
@@ -166,6 +193,7 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
   const name = (spaceAt < 0 ? body : body.slice(0, spaceAt)).toLowerCase();
   const rest = spaceAt < 0 ? "" : body.slice(spaceAt + 1).trim();
   if (rest.length > MAX_ARG_LENGTH) return undefined;
+  if (RETIRED_POOL_COMMANDS[name]) return { kind: "retired", name };
 
   switch (name) {
     case "pool":
@@ -202,6 +230,8 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       if (!POOL_VALUES.includes(pool)) return undefined;
       return { kind: "add", pool, collection: tokens.slice(1).join(" ") };
     }
+    case "pool-migrate":
+      return rest ? undefined : { kind: "migrate" };
     case "pool-temp":
       return rest ? undefined : { kind: "list", pool: "临时池" };
     case "pool-version":
@@ -481,7 +511,7 @@ export function formatPoolList(pool: PoolName, tasks: PoolTask[], poolRoot?: str
     const collection = t.collection ? ` · ${t.collection}` : ` · ${UNASSIGNED_COLLECTION}`;
     lines.push(`${i + 1}. ${t.id} · ${t.name}${version}${collection}`);
   });
-  lines.push("可以直接用序号：/task-move 3 <任务集>、/pool-move 3 版本池、/pool-push 1,3 1.4.0");
+  lines.push("可以直接用序号：/task-move 3 <任务集>（归集不改阶段，选了集会建群）");
   return lines.join("\n");
 }
 
@@ -646,7 +676,7 @@ export function formatVersionList(
   records: VersionRecord[] = [],
 ): string {
   if (items.length === 0 && records.length === 0) {
-    return "还没有版本。用 /version-new <版本号> 建一个，再用 /pool-push <序号> <版本号> 推进任务。";
+    return "还没有任务集：在面板「任务集」页点「＋新建任务集」，再把任务移进去即可。";
   }
   const lines = [`版本清单 · 共 ${Math.max(items.length, records.length)} 个版本`];
   const seen = new Set<string>();
@@ -1183,7 +1213,7 @@ export function runPoolCommand(
       });
       if (!created.ok) return created.error;
       // 序号只能用 /pool-temp、/pool-version 查（没有 /pool-list 这条命令，写过会让人发一条不存在的命令）
-      return `已加入${command.pool}：${created.id}\n状态：规划中（可用 /pool-push <序号> <版本号> 推进到版本，序号见 /pool-temp 或 /pool-version）`;
+      return `已登记 ${created.id}\n状态：规划中（未归集的话，可在面板点「移入任务集」建群；序号见面板「任务」页）`;
     }
     case "list":
       return formatPoolList(command.pool, readPoolTasks(pool.root, command.pool), pool.root);
@@ -1289,7 +1319,7 @@ export function runPoolCommand(
       // 落库成功立刻删草稿，避免下次 /pool-add 重复入池
       clearPoolDraft(cwd);
       const collectionNote = command.collection ? `，任务集「${command.collection}」` : "";
-      return `已按草稿入${command.pool}${collectionNote}：${created.id}\n状态：规划中（/pool-push <序号> <版本号> 推进到版本）`;
+      return `已按草稿入任务池${collectionNote}：${created.id}\n状态：规划中（未归集的话，可在面板点「移入任务集」建群）`;
     }
     case "draft-card":
       // 卡片由 handler 直接发；纯文本兜底
@@ -1305,8 +1335,21 @@ export function runPoolCommand(
       const groupNote = undone.groupChatId
         ? `\n群 ${undone.groupChatId} 还留着（机器人没有解散群权限），需要的话手工解散或在群里说明作废。`
         : "";
-      return `已把 ${undone.id} 从${undone.fromStage}退回规划中，版本信息已清空。${groupNote}`;
+      return `已把 ${undone.id} 从${undone.fromStage}退回规划中，任务集归属已清空。${groupNote}`;
     }
+    case "migrate": {
+      const result = migrateCollections(pool.root, new Date());
+      if (result.error) return `任务集迁移失败：${result.error}`;
+      const head = `任务集迁移完成：新建 ${result.createdCollections.length} 个、冻结 ${result.closedCollections.length} 个、迁移任务 ${result.movedTasks.length} 个`;
+      if (result.failedTasks.length === 0) return head + "。";
+      const shown = result.failedTasks
+        .slice(0, 5)
+        .map((item) => `${item.id}（${item.error}）`)
+        .join("；");
+      return `${head}；失败 ${result.failedTasks.length} 个：${shown}${result.failedTasks.length > 5 ? " …" : ""}`;
+    }
+    case "retired":
+      return RETIRED_POOL_COMMANDS[command.name] ?? "这条命令已退役，请用面板操作。";
     case "form":
       // 正常路径不会走到这里（handler 已发卡片），纯文本环境给一行用法兜底
       return `这条命令需要参数：${command.form}。发 /pool 用面板操作，或补齐参数后重发。`;

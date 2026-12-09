@@ -40,20 +40,14 @@ test.after(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 
-test("TC-POOL-01 命令解析：六条命令与非法输入", () => {
+test("TC-POOL-01 命令解析：保留的命令 + 退役命令只回指引", () => {
   assert.deepEqual(parsePoolCommand("/pool-new 房间麦位掉线"), { kind: "new", pool: "临时池", desc: "房间麦位掉线" });
   assert.equal(parsePoolCommand("/pool-new"), undefined, "缺描述要判非法，交给上层提示用法");
-  assert.deepEqual(parsePoolCommand("/pool-temp"), { kind: "list", pool: "临时池" });
-  assert.deepEqual(parsePoolCommand("/pool-version"), { kind: "list", pool: "版本池" });
-  assert.deepEqual(parsePoolCommand("/pool-push R-a R-b 1.2.0"), {
-    kind: "push",
-    ids: ["R-a", "R-b"],
-    version: "1.2.0",
-  });
-  assert.equal(parsePoolCommand("/pool-push R-a"), undefined, "只有一个参数时缺版本号");
-  assert.deepEqual(parsePoolCommand("/pool-move R-a 版本池"), { kind: "move", id: "R-a", pool: "版本池" });
-  assert.equal(parsePoolCommand("/pool-move R-a 分析中"), undefined, "池名不合法要拒绝");
-  assert.deepEqual(parsePoolCommand("/version-list"), { kind: "versions" });
+  // 2026-12-09：池与版本并入任务集，这些命令一律退役，只回「现在该怎么做」的指引
+  for (const name of ["pool-temp", "pool-version", "pool-push", "pool-move", "version-list", "version-new", "version-close"]) {
+    assert.deepEqual(parsePoolCommand(`/${name}`), { kind: "retired", name }, `${name} 应该退役`);
+    assert.deepEqual(parsePoolCommand(`/${name} 多余参数`), { kind: "retired", name }, `${name} 带参数也不执行`);
+  }
   // 必须带前导斜杠：普通文本里的 pool-new 不能被当命令
   assert.equal(parsePoolCommand("pool-new 描述"), undefined);
   assert.equal(parsePoolCommand("《/pool-temp》"), undefined);
@@ -62,7 +56,7 @@ test("TC-POOL-01 命令解析：六条命令与非法输入", () => {
 test("TC-POOL-02 经 parseBotCommand 分发，且不抢既有命令", () => {
   const cmd = parseBotCommand("/pool-temp");
   assert.equal((cmd as any)?.name, "requirement-pool");
-  assert.deepEqual((cmd as any)?.command, { kind: "list", pool: "临时池" });
+  assert.deepEqual((cmd as any)?.command, { kind: "retired", name: "pool-temp" });
   assert.equal((parseBotCommand("/req-dev") as any)?.name, "requirement-list");
   assert.equal((parseBotCommand("/new") as any)?.name, "new");
 });
@@ -185,7 +179,7 @@ test("TC-POOL-09 版本清单：聚合版本号并统计状态分布", () => {
   );
   assert.equal(
     formatVersionList([]),
-    "还没有版本。用 /version-new <版本号> 建一个，再用 /pool-push <序号> <版本号> 推进任务。",
+    "还没有任务集：在面板「任务集」页点「＋新建任务集」，再把任务移进去即可。",
   );
 });
 
@@ -199,7 +193,7 @@ test("TC-POOL-10 入口：无需求池时给明确提示；建任务走 runPoolC
   roots.push(cwd);
   for (const stage of ["规划中", "分析中"]) mkdirSync(join(cwd, "知识库", "需求池", stage), { recursive: true });
   const created = runPoolCommand(cwd, { kind: "new", pool: "临时池", desc: "线上问题排查" }, "黄智样");
-  assert.match(created, /已加入临时池：R-\d{8}-线上问题排查/);
+  assert.match(created, /已登记 R-\d{8}-线上问题排查/);
   assert.match(runPoolCommand(cwd, { kind: "list", pool: "临时池" }), /共 1 条/);
 });
 

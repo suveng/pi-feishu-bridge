@@ -122,7 +122,7 @@ test("TC-POOL-54 入池：建任务写正文、草稿随即删除、再发一次
       title: "草稿入池",
     });
     const reply = runPoolCommand(cwd, { kind: "add", pool: "临时池", collection: "线上问题" }, "黄智样");
-    assert.match(reply, /已按草稿入临时池/);
+    assert.match(reply, /已按草稿入任务池/);
 
     // readPoolTasks 收的是「需求池根」，不是工作区根
     const poolRoot = join(cwd, "知识库", "需求池");

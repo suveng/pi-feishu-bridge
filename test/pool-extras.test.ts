@@ -140,10 +140,10 @@ test("TC-POOL-15 feedback 记录解析：富文本数组/缺字段回退/非数�
   assert.deepEqual(parseFeedbackRecords({}), []);
 });
 
-test("TC-POOL-16 命令解析：无参 /pool-push 出卡片、/pool-sync 与面板名单", () => {
-  assert.deepEqual(parsePoolCommand("/pool-push"), { kind: "card" });
+test("TC-POOL-16 命令解析：/pool-push 已退役、/pool-sync 与面板名单", () => {
+  assert.deepEqual(parsePoolCommand("/pool-push"), { kind: "retired", name: "pool-push" });
   assert.deepEqual(parsePoolCommand("/pool-sync"), { kind: "sync" });
   assert.equal(parsePoolCommand("/pool-sync 多余参数"), undefined);
-  assert.deepEqual(parsePoolCommand("/pool-push R-a 1.2.0"), { kind: "push", ids: ["R-a"], version: "1.2.0" });
+  assert.deepEqual(parsePoolCommand("/pool-push R-a 1.2.0"), { kind: "retired", name: "pool-push" });
   assert.ok(isPoolCommandName("pool-sync"));
 });

@@ -30,8 +30,11 @@ export const MAX_FORM_MEMBERS = 100;
 
 /** 面板要展示的统计（由调用方从需求池现算，卡片本身不读盘） */
 export type PoolPanelStats = {
+  /** 已废（2026-12-09 池并入任务集）：保留字段只为兼容旧卡片数据，新代码一律用 totalCount */
   tempCount: number;
   versionCount: number;
+  /** 任务总数（全阶段）；缺省时卡片回落到 tempCount + versionCount */
+  totalCount?: number;
   collectionCount: number;
   /** 还没归集的任务数（引导用户去任务集页归集） */
   looseCount: number;

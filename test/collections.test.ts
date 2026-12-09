@@ -59,15 +59,10 @@ test("TC-POOL-19 命令解析：建集/列集/任务归集/集换池（任务集
     id: "R-20261201-某任务",
     collection: "1.4.0 灰度",
   });
-  assert.deepEqual(parsePoolCommand("/collection-move 1.4.0 灰度 版本池"), {
-    kind: "collection-move",
-    collection: "1.4.0 灰度",
-    pool: "版本池",
-  });
+  // 2026-12-09：集内整体换池退役（任务集不再属于池），命令一律回指引
+  assert.deepEqual(parsePoolCommand("/collection-move 1.4.0 灰度 版本池"), { kind: "retired", name: "collection-move" });
   // 缺参数、无前导斜杠都不认
-  assert.equal(parsePoolCommand("/collection-move X 不存在池"), undefined);
   assert.equal(parsePoolCommand("/task-move R-1"), undefined);
-  assert.equal(parsePoolCommand("/collection-move 1.4.0"), undefined);
   assert.equal(parsePoolCommand("collection-new X"), undefined);
   // 经 parseBotCommand 也能分发到任务池
   const routed = parseBotCommand("/collection-new 1.4.0");
@@ -166,7 +161,7 @@ test("TC-POOL-24 runPoolCommand 串起来：建集 → 归集 → 集下任务�
     mkdirSync(join(root, stage), { recursive: true });
   }
   const created = runPoolCommand(base, { kind: "new", pool: "临时池", desc: "串起来验证" });
-  assert.ok(created.includes("已加入临时池"), created);
+  assert.ok(created.includes("已登记"), created);
   const id = /R-\d{8}-[\s\S]*/.exec(created)?.[0].trim();
   assert.ok(id, "要从回复里拿到需求ID");
 

@@ -77,9 +77,10 @@ export function buildPoolPanelCard(
   } = {},
 ): Record<string, unknown> {
   const page = options.page ?? "tasks";
+  const total = stats.totalCount ?? stats.tempCount + stats.versionCount;
   const summary = [
-    `临时池 ${stats.tempCount} 条 · 版本池 ${stats.versionCount} 条`,
-    `任务集 ${stats.collectionCount} 个 · 未归集 ${stats.looseCount} 条 · 规划中 ${stats.planningCount} 条`,
+    `任务 ${total} 条 · 任务集 ${stats.collectionCount} 个`,
+    `未归集 ${stats.looseCount} 条 · 规划中 ${stats.planningCount} 条`,
   ].join("\n");
 
   const elements: Array<Record<string, unknown>> = [{ tag: "markdown", content: summary }];
