@@ -7,6 +7,11 @@
  * - 审查口径勾选用 `multi_select_static` + `required: false`：飞书做不到「不勾就禁用提交」，
  *   只能放行提交后由服务端回一句「至少勾选一套审查」（用户 2026-12-02 拍板的「点后拒绝」）；
  * - 完成按钮**不满足条件时不渲染**：判据在服务端算（`canCompleteVersion`），卡片只负责把阻塞项摊开。
+ *
+ * 三张卡都是 **schema 2.0**（2026-12-10 黄智样要求「点了就在原面板里显示新内容」）：
+ * 任务池面板卡是 2.0，只有同 schema 才能 `im.message.patch` 原地换内容；
+ * 1.0 内容写到 2.0 卡上会被飞书拒（400 / ErrCode 200830 `schemaV2 card can not change schemaV1`），
+ * 1.0 卡里放 2.0 组件（form / multi_select_static）则被客户端降级成「请升级至最新版本客户端」。
  */
 import {
   canCompleteVersion,
@@ -17,6 +22,7 @@ import {
 } from "./release-tasks.ts";
 import { REVIEW_KINDS, type ReviewKind } from "./release-review.ts";
 import { readCollections, type CollectionRecord } from "./collections.ts";
+import { buttonRow, panelButton } from "./pool-panel-ui.ts";
 
 /** 版本列表里一屏最多显示多少个版本（超出的用 /version-list 看） */
 export const MAX_CARD_VERSION_ROWS = 10;
@@ -54,9 +60,6 @@ function plain(text: string): object {
   return { tag: "plain_text", content: text };
 }
 
-function button(label: string, value: object, type: "default" | "primary" | "danger" = "default"): object {
-  return { tag: "button", text: plain(label), type, value };
-}
 
 export type VersionRow = {
   /** 现在行 = 一个任务集（含预置「临时任务集」），不再只认版本号形态的集名 */
@@ -133,24 +136,24 @@ export function buildVersionsCard(input: { rows: VersionRow[]; cwd: string; pool
     if (!closed) {
       // 「完成版本」一律渲染：不渲染的话用户永远看不到「哪些需求还没上线、卡在哪个阶段」，
       // 真正的二次确认在 `buildCompleteCard`（不满足条件时只有阻塞清单，没有确认按钮）。
-      elements.push({
-        tag: "action",
-        actions: [
-          button("发版审查", { op: "review-start-card", version: row.record.name, cwd: input.cwd }),
-          button(
+      elements.push(
+        buttonRow([
+          panelButton("发版审查", { op: "review-start-card", version: row.record.name, cwd: input.cwd }),
+          panelButton(
             "完成版本",
             { op: "complete", version: row.record.name, cwd: input.cwd },
             row.canComplete ? "primary" : "default",
           ),
-        ],
-      });
+        ]),
+      );
     }
     elements.push({ tag: "hr" });
   }
   return {
-    config: { wide_screen_mode: true },
+    schema: "2.0",
+    config: { wide_screen_mode: true, update_multi: true },
     header: { template: "blue", title: plain("版本发布面板") },
-    elements,
+    body: { elements },
   };
 }
 
@@ -247,10 +250,9 @@ export function buildCompleteCard(input: {
       tag: "markdown",
       content: `版本内 ${input.total} 条需求已全部发生产。\n完成后版本状态变为「已关闭」，并 @所有人 播报到运营群。`,
     });
-    elements.push({
-      tag: "action",
-      actions: [button("确认完成", { op: "complete-confirm", version: input.version, cwd: input.cwd }, "primary")],
-    });
+    elements.push(
+      buttonRow([panelButton("确认完成", { op: "complete-confirm", version: input.version, cwd: input.cwd }, "primary")]),
+    );
   } else if (input.blockers.length === 0) {
     elements.push({
       tag: "markdown",
@@ -269,12 +271,13 @@ export function buildCompleteCard(input: {
     elements.push({ tag: "markdown", content: lines.join("\n") });
   }
   return {
-    config: { wide_screen_mode: true },
+    schema: "2.0",
+    config: { wide_screen_mode: true, update_multi: true },
     header: {
       template: input.canComplete ? "green" : "orange",
       title: plain(`完成版本 · ${input.version}`),
     },
-    elements,
+    body: { elements },
   };
 }
 

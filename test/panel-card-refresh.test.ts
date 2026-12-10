@@ -1,11 +1,13 @@
 /**
- * 卡片 schema 冲突回归（2026-12-10 线上报错）：
- * 任务池面板卡是 CardKit schema 2.0，拿 `im.message.patch` 换整卡会被飞书拒
- * （400 / code 230099 / ErrCode 200830「schemaV2 card can not change schemaV1」），
- * 用户点面板上的「任务集清单与发版审查」就整次回调失败（debug.pi.log 11:32:20 有记录）。
+ * 卡片 schema 一致性与「原地刷新」回归（2026-12-10 两次线上报错）：
+ * ① 任务池面板卡是 CardKit schema 2.0，把 1.0 内容 patch 上去会被飞书拒
+ *    （400 / code 230099 / ErrCode 200830「schemaV2 card can not change schemaV1」），
+ *    用户点「任务集清单与发版审查」整次回调失败；
+ * ② 反过来，把 2.0 专有组件（form / multi_select_static）放进 1.0 卡结构，
+ *    飞书不报错但客户端只显示「请升级至最新版本客户端」，用户以为点了没反应。
  *
- * 判据：面板里点出来的动作，要么回卡片（回调响应原地刷新 2.0 卡），要么新发一条消息，
- * 绝不能对面板卡调 patch。
+ * 判据（黄智样 2026-12-10 定的交互）：点任何发布相关按钮，都要在**原来那条面板消息**里
+ * 原地换内容，不另开一条新消息。因此：三张发布卡必须是 schema 2.0，且回调走 updateCard。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -31,13 +33,7 @@ function makeWorkspace(): { cwd: string } {
   for (const stage of ["规划中", "分析中", "开发中", "测试中", "待发布", "已发生产"]) {
     mkdirSync(join(root, stage), { recursive: true });
   }
-  // 版本清单卡读的是 版本.json（release-cards.ts buildVersionRows → readVersions）
-  writeFileSync(
-    join(root, "版本.json"),
-    JSON.stringify([{ name: "1.0", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" }]),
-    "utf8",
-  );
-  // 任务归属走 任务集.json
+  // 版本行与「完成版本」下拉都读 任务集.json（2026-12-10 起不再读已退役的 版本.json）
   writeFileSync(
     join(root, "任务集.json"),
     JSON.stringify([{ name: "1.0", created_at: "2026-12-01T00:00:00.000Z", state: "活跃" }]),
@@ -46,38 +42,31 @@ function makeWorkspace(): { cwd: string } {
   return { cwd: base };
 }
 
-/** 假 transport：只记录动作用了哪条通道，区分「发新卡」「patch 旧卡」「回卡片」 */
+/** 假 transport：只记录动作用了哪条通道（patch 原消息 vs 新发一条） */
 function fakeTransport() {
   const calls: string[] = [];
-  const cards: object[] = [];
+  const patched: object[] = [];
+  const created: object[] = [];
   const transport = {
     async createCard(_chatId: string, card: object) {
       calls.push("createCard");
-      cards.push(card);
+      created.push(card);
       return "om_new";
     },
-    async updateCard() {
+    async updateCard(_messageId: string, card: object) {
       calls.push("updateCard");
+      patched.push(card);
     },
     async sendText() {
       calls.push("sendText");
     },
-    async refreshCard(_messageId: string, card: object, chatId?: string) {
-      // 与 transport.ts 的真实实现同口径：有 chatId 就新发，没有才 patch
-      if (chatId) {
-        calls.push("createCard");
-        cards.push(card);
-        return;
-      }
-      calls.push("updateCard");
-    },
   } as unknown as FeishuTransport;
-  return { transport, calls, cards };
+  return { transport, calls, patched, created };
 }
 
-test("TC-POOL-187 点「任务集清单与发版审查」不在 2.0 面板卡上 patch：改为新发一张版本清单卡", async () => {
+test("TC-POOL-187 点「任务集清单与发版审查」在原面板消息里原地换内容，且新内容是 schema 2.0", async () => {
   const { cwd } = makeWorkspace();
-  const { transport, calls, cards } = fakeTransport();
+  const { transport, calls, patched, created } = fakeTransport();
   const handler = createCardActionHandler({} as ConversationRuntime, () => transport, undefined, () => undefined);
 
   await handler({
@@ -87,8 +76,10 @@ test("TC-POOL-187 点「任务集清单与发版审查」不在 2.0 面板卡上
     value: { op: "versions", cwd },
   } as any);
 
-  assert.deepEqual(calls, ["createCard"], "只允许发新卡：patch 面板卡会 200830");
-  assert.match(JSON.stringify(cards[0]), /1\.0/, "新卡里要能看到任务集清单内容");
+  assert.deepEqual(calls, ["updateCard"], "只许在原来那条消息上 patch，不另开新面板");
+  assert.equal(created.length, 0, "不许新发消息");
+  assert.equal((patched[0] as any).schema, "2.0", "1.0 内容 patch 到 2.0 面板卡会被飞书 200830 拒掉");
+  assert.match(JSON.stringify(patched[0]), /1\.0/, "卡里要能看到任务集清单内容");
 });
 
 test("TC-POOL-188 面板切页只回卡片（回调响应原地刷新），不打任何 patch", async () => {
@@ -105,4 +96,26 @@ test("TC-POOL-188 面板切页只回卡片（回调响应原地刷新），不�
 
   assert.ok(result && typeof result === "object", "面板动作要回卡片内容给飞书");
   assert.deepEqual(calls, [], "回卡片即原地刷新，不许再调 createCard / updateCard");
+});
+
+test("TC-POOL-191 点「发版审查」也在原消息里换成 2.0 勾选卡，不新开消息", async () => {
+  const { cwd } = makeWorkspace();
+  const { transport, calls, patched, created } = fakeTransport();
+  const handler = createCardActionHandler({} as ConversationRuntime, () => transport, undefined, () => undefined);
+
+  await handler({
+    chatId: "oc_me",
+    operatorOpenId: "ou_boss",
+    messageId: "om_versions",
+    value: { op: "review-start-card", version: "1.0", cwd },
+  } as any);
+
+  assert.deepEqual(calls, ["updateCard"], "勾选卡要原地替换清单卡，不另开一条");
+  assert.equal(created.length, 0);
+  const card = patched[0] as any;
+  assert.equal(card.schema, "2.0", "含 form / multi_select_static 的卡必须是 2.0，否则客户端显示「请升级客户端」");
+  assert.ok(
+    JSON.stringify(card).includes("multi_select_static"),
+    "勾选控件要在卡里",
+  );
 });

@@ -106,13 +106,11 @@ export function createCardActionHandler(
     if (isReviewStartCardValue(action.value)) {
       if (!transport) return;
       // 点「发版审查」只是换一张勾选卡，不建群、不跑任务。
-      // 勾选卡含 form / multi_select_static（2.0 组件），而版本清单卡是 1.0 结构，
-      // im.message.patch 会把 1.0 内容写进 2.0 卡（或反之）→ 客户端显示「请升级客户端」。
-      // refreshCard 有 chatId 时改发新消息，两边 schema 互不干扰。
-      await transport.refreshCard(
+      // 原地 patch 的前提是两边 schema 一致：三张发布卡（清单 / 勾选 / 完成确认）都是 2.0，
+      // 与任务池面板卡同 schema，所以直接在「全部任务」那一条消息里换内容（黄智样 2026-12-10）。
+      await transport.updateCard(
         action.messageId,
         buildReviewPickCard({ version: action.value.version, cwd: action.value.cwd }),
-        action.chatId,
       );
       return;
     }
@@ -130,12 +128,11 @@ export function createCardActionHandler(
         return;
       }
       if (releaseAction.op === "versions") {
-        // 面板卡是 CardKit schema 2.0，im.message.patch 整张换会被飞书拒（400/200830）：
-        // 版本清单按新消息发出去，面板卡原地不动（refreshCard 内部判定）。
-        await transport.refreshCard(
+        // 版本清单卡同样是 schema 2.0：与面板卡同 schema，可以原地 patch 换掉整张内容，
+        // 用户看到的就是「在全部任务那一页里直接长出新内容」（黄智样 2026-12-10 要求）。
+        await transport.updateCard(
           action.messageId,
           buildVersionsCard({ rows: buildVersionRows(root), cwd: releaseAction.cwd, poolRoot: root }),
-          action.chatId,
         );
         return;
       }

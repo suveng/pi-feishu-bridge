@@ -52,16 +52,26 @@ function texts(card: any): string {
   return JSON.stringify(card);
 }
 
+/**
+ * 递归收集卡上的按钮（含 2.0 的 body.elements 与 column_set 里的按钮）。
+ * 2.0 按钮的回传值在 `behaviors[].value` 里，顶层 `value` 会被飞书丢掉，所以两种都要认。
+ */
 function buttons(card: any): Array<{ text: string; value: Record<string, unknown> }> {
   const out: Array<{ text: string; value: Record<string, unknown> }> = [];
-  for (const element of card.elements ?? []) {
-    for (const action of element.actions ?? []) {
-      out.push({ text: action.text?.content ?? "", value: action.value ?? {} });
+  const walk = (node: any): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
     }
-    for (const child of element.elements ?? []) {
-      if (child.tag === "button") out.push({ text: child.text?.content ?? "", value: child.value ?? {} });
+    if (node.tag === "button") {
+      const callback = (node.behaviors ?? []).find((item: any) => item.type === "callback");
+      out.push({ text: node.text?.content ?? "", value: callback?.value ?? node.value ?? {} });
+      return;
     }
-  }
+    for (const value of Object.values(node)) walk(value);
+  };
+  walk(card.body ?? card);
   return out;
 }
 

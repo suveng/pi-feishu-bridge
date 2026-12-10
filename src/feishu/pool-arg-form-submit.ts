@@ -116,31 +116,29 @@ export async function submitArgForm(input: {
           });
     // 面板模式：先把卡刷成「处理中」，跑完再回结果。
     // 关任务集要翻目录、可能翻页找播报群，等它完成会顶到飞书回调超时。
-    // 面板卡是 schema 2.0：结果卡不能拿 im.message.patch 改它（400/200830），走 refreshCard。
+    // 面板卡与结果卡都是 schema 2.0：直接 patch 原地刷成结果，用户不用另找一条新消息。
     if (panelRoot) {
       void runClose()
         .then((text) =>
-          transport.refreshCard(
+          transport.updateCard(
             action.messageId,
             renderPoolPanel(panelRoot, {
               page: panelPage,
               cwd: formCwd,
               view: { title: `任务集 ${collection} 关闭结果`, content: text },
             }),
-            action.chatId,
           ),
         )
         .catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
           debugLog("feishu.release.arg_form_complete_failed", { collection, error: message });
-          return transport.refreshCard(
+          return transport.updateCard(
             action.messageId,
             renderPoolPanel(panelRoot, {
               page: panelPage,
               cwd: formCwd,
               notice: { level: "error", content: `关闭任务集 ${collection} 失败：${message}` },
             }),
-            action.chatId,
           );
         });
       debugLog("feishu.release.arg_form_complete", { collection, panel: true });
@@ -234,14 +232,13 @@ export async function submitArgForm(input: {
       void run()
         .catch(onError)
         .then((lines) =>
-          transport.refreshCard(
+          transport.updateCard(
             action.messageId,
             renderPoolPanel(panelRoot, {
               page: panelPage,
               cwd: formCwd,
               view: { title: "执行结果", content: lines.join("\n") },
             }),
-            action.chatId,
           ),
         )
         // 卡片可能已过期、open_id 可能失效：回执本身失败不能再让整条链抛成未处理拒绝（会带崩 daemon）

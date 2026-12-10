@@ -809,22 +809,6 @@ export class FeishuTransport {
     });
   }
 
-  /**
-   * 改一张「可能是 CardKit schema 2.0」的卡：有 chatId 就发一条新的，没有才退回 patch。
-   *
-   * 为什么不能直接 patch：`im.message.patch` 只吃 schema 1.0 内容，对已经发出去的 2.0 卡
-   * （任务池面板、流式回复卡）会返回 400 / code 230099 / ErrCode 200830
-   * 「schemaV2 card can not change schemaV1」（2026-12-10 实测：点面板按钮整次回调失败）。
-   */
-  async refreshCard(messageId: string, card: object, chatId?: string): Promise<void> {
-    if (chatId) {
-      await this.createCard(chatId, card);
-      return;
-    }
-    debugLog("feishu.refresh_card.patch_fallback", { messageId });
-    await this.updateCard(messageId, card);
-  }
-
   /** 拉取单条消息（用于展开 parent/root 引用卡片） */
   async getMessage(messageId: string): Promise<{ messageId: string; msgType: string; content: string; chatId?: string } | undefined> {
     if (!messageId) return undefined;
