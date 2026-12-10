@@ -39,6 +39,9 @@ import {
   buildVersionsCard,
   isReviewStartCardValue,
   parseReleaseActionValue,
+  parseReviewPickCardVersion,
+  REVIEW_SUBMIT_BUTTON_NAME,
+  type ReleaseCardAction,
 } from "./release-cards.ts";
 import { completeVersion, formatCompleteReply } from "./release-complete.ts";
 import { parseReviewSelection } from "./release-review.ts";
@@ -102,14 +105,23 @@ export function createCardActionHandler(
     // 版本发布面板：看版本 → 发版审查（勾口径）/ 完成版本。卡片自带 cwd，全部按它操作。
     if (isReviewStartCardValue(action.value)) {
       if (!transport) return;
-      // 点「发版审查」只是换一张勾选卡，不建群、不跑任务
-      await transport.updateCard(
+      // 点「发版审查」只是换一张勾选卡，不建群、不跑任务。
+      // 勾选卡含 form / multi_select_static（2.0 组件），而版本清单卡是 1.0 结构，
+      // im.message.patch 会把 1.0 内容写进 2.0 卡（或反之）→ 客户端显示「请升级客户端」。
+      // refreshCard 有 chatId 时改发新消息，两边 schema 互不干扰。
+      await transport.refreshCard(
         action.messageId,
         buildReviewPickCard({ version: action.value.version, cwd: action.value.cwd }),
+        action.chatId,
       );
       return;
     }
-    const releaseAction = parseReleaseActionValue(action.value);
+    let releaseAction = parseReleaseActionValue(action.value);
+    // 2.0 勾选卡的提交按钮：behaviors 里的 value 会被整块丢掉（与 arg-form 2026-12-10 实测同一个坑），
+    // 只剩按钮 name 与表单值。这里回读卡片标题把版本捞回来，否则用户看到的就是「点了没反应」。
+    if (!releaseAction && action.name === REVIEW_SUBMIT_BUTTON_NAME && transport) {
+      releaseAction = await recoverReviewSubmitAction({ action, transport });
+    }
     if (releaseAction) {
       if (!transport) return;
       const root = poolRootOf(releaseAction.cwd);
@@ -414,4 +426,53 @@ function parseCopyMarkdownActionValue(value: unknown): { copySourceId: string } 
   if (raw.action !== "pi_feishu_copy_markdown") return undefined;
   if (typeof raw.copySourceId !== "string" || !raw.copySourceId) return undefined;
   return { copySourceId: raw.copySourceId };
+}
+
+/** 读一条已发出的消息正文（GET /open-apis/im/v1/messages/<id>），失败只记日志返回 undefined */
+async function readMessageContent(transport: FeishuTransport, messageId: string): Promise<string | undefined> {
+  try {
+    const res = await transport.requestApi<{ data?: { items?: Array<{ body?: { content?: string } }> } }>({
+      url: `/open-apis/im/v1/messages/${messageId}`,
+      method: "GET",
+    });
+    return res?.data?.items?.[0]?.body?.content;
+  } catch (error) {
+    debugLog("feishu.review_pick.read_message_failed", { messageId, error: String(error) });
+    return undefined;
+  }
+}
+
+/**
+ * 2.0 勾选卡提交后的兜底：恢复「要跑哪几套审查」。
+ *
+ * 为什么会走到这里：2.0 卡片表单提交时，按钮 behaviors 里的 value 可能被客户端整块丢弃
+ * （arg-form 2026-12-10 实测同一现象），回调里只剩按钮 name 与 formValue。
+ * 此时回读这条消息的卡片标题（`发版审查 · <版本>`）拿版本，勾选值取自 formValue，
+ * 工作区用进程 cwd（daemon 的工作目录就是工作区根）。恢复不出来就返回 undefined，由调用方提示重开。
+ */
+async function recoverReviewSubmitAction(input: {
+  action: FeishuCardAction;
+  transport: FeishuTransport;
+}): Promise<ReleaseCardAction | undefined> {
+  const { action, transport } = input;
+  const content = await readMessageContent(transport, action.messageId);
+  const version = parseReviewPickCardVersion(content);
+  if (!version) {
+    debugLog("feishu.review_pick.title_missing", { messageId: action.messageId, name: action.name });
+    return undefined;
+  }
+  const rawForm = action.formValue;
+  const rawKinds = rawForm && typeof rawForm === "object" ? (rawForm as Record<string, unknown>).kinds : undefined;
+  const selection = parseReviewSelection(rawKinds);
+  debugLog("feishu.review_pick.value_recovered", {
+    messageId: action.messageId,
+    version,
+    kinds: selection.kinds.length,
+  });
+  return {
+    op: "review-start",
+    version,
+    kinds: selection.kinds.map((def) => def.kind),
+    cwd: process.cwd(),
+  };
 }

@@ -154,43 +154,79 @@ export function buildVersionsCard(input: { rows: VersionRow[]; cwd: string; pool
   };
 }
 
-/** 审查口径勾选卡：七套固定口径，勾哪些跑哪些（一套都不勾也能提交，服务端会拒并提示） */
+/** 勾选卡提交按钮的固定 name：2.0 卡片表单提交时 behaviors 里的 value 可能被客户端整块丢掉，
+ * 只能靠 name 认回「这是发版审查的提交」（与 arg-form 第二条防线同思路）。 */
+export const REVIEW_SUBMIT_BUTTON_NAME = "review_start_submit";
+
+/**
+ * 审查口径勾选卡：七套固定口径，勾哪些跑哪些（一套都不勾也能提交，服务端会拒并提示）。
+ *
+ * 必须是 **schema 2.0**：`multi_select_static` 与 `form` 都是 2.0 组件，放进 1.0 卡里
+ * 飞书不报错但客户端只显示「请升级至最新版本客户端，以查看内容」（2026-12-10 实测：
+ * 点「发版审查」后卡片变空白，用户以为没反应）。
+ */
 export function buildReviewPickCard(input: { version: string; cwd: string }): object {
   return {
-    config: { wide_screen_mode: true },
+    schema: "2.0",
+    config: { wide_screen_mode: true, update_multi: true },
     header: { template: "blue", title: plain(`发版审查 · ${input.version}`) },
-    elements: [
-      {
-        tag: "markdown",
-        content:
-          "勾选要跑的审查口径（可多选）：每套各建一个群，群名 = 版本名称-审查名称，跑完直接 @所有人 在群里发结论。\n" +
-          "审查只读，不会阻断版本完成。",
-      },
-      { tag: "hr" },
-      {
-        tag: "form",
-        name: "review_start_form",
-        elements: [
-          {
-            tag: "multi_select_static",
-            name: "kinds",
-            placeholder: plain("选择审查口径"),
-            // required:false 是刻意的：飞书没有「不勾就禁用按钮」，只能提交后由服务端拒绝并说清原因
-            required: false,
-            options: REVIEW_KINDS.map((def) => ({ text: plain(def.name), value: def.kind })),
-          },
-          {
-            tag: "button",
-            name: "submit",
-            type: "primary",
-            text: plain("开始审查"),
-            action_type: "form_submit",
-            value: { op: "review-start", version: input.version, cwd: input.cwd },
-          },
-        ],
-      },
-    ],
+    body: {
+      elements: [
+        {
+          tag: "markdown",
+          content:
+            "勾选要跑的审查口径（可多选）：每套各建一个群，群名 = 版本名称-审查名称，跑完直接 @所有人 在群里发结论。\n" +
+            "审查只读，不会阻断版本完成。",
+        },
+        { tag: "hr" },
+        {
+          tag: "form",
+          name: "review_start_form",
+          elements: [
+            {
+              tag: "multi_select_static",
+              name: "kinds",
+              placeholder: plain("选择审查口径"),
+              // required:false 是刻意的：飞书没有「不勾就禁用按钮」，只能提交后由服务端拒绝并说清原因
+              required: false,
+              options: REVIEW_KINDS.map((def) => ({ text: plain(def.name), value: def.kind })),
+            },
+            {
+              tag: "button",
+              name: REVIEW_SUBMIT_BUTTON_NAME,
+              type: "primary",
+              text: plain("开始审查"),
+              action_type: "form_submit",
+              // 2.0 卡的 form 提交按钮：回传值必须写在 behaviors 里，顶层 value 会被丢掉
+              form_action_type: "submit",
+              behaviors: [
+                { type: "callback", value: { op: "review-start", version: input.version, cwd: input.cwd } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
   };
+}
+
+/**
+ * 从已发出的勾选卡 JSON 里解析回版本名：behaviors 被丢失时的最后一道兜底。
+ * 只认自己那张卡的标题（`发版审查 · <版本>`），解不出就返回 undefined，绝不猜。
+ */
+export function parseReviewPickCardVersion(content: string | undefined): string | undefined {
+  if (!content) return undefined;
+  try {
+    const parsed = JSON.parse(content) as unknown;
+    const card = (parsed as { card?: unknown }).card ?? parsed;
+    const title = (card as { header?: { title?: { content?: unknown } } }).header?.title?.content;
+    if (typeof title !== "string") return undefined;
+    const matched = /^发版审查\s*·\s*(.+)$/.exec(title.trim());
+    const version = matched?.[1]?.trim();
+    return version ? version : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

@@ -10,7 +10,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCompleteCard, buildReviewPickCard, buildVersionRows, buildVersionsCard } from "../src/feishu/release-cards.ts";
+import {
+  buildCompleteCard,
+  buildReviewPickCard,
+  buildVersionRows,
+  buildVersionsCard,
+  parseReviewPickCardVersion,
+  REVIEW_SUBMIT_BUTTON_NAME,
+} from "../src/feishu/release-cards.ts";
 import { formatCompleteCollectionReply } from "../src/feishu/release-complete.ts";
 import { readArgFormData } from "../src/feishu/pool-panel-actions.ts";
 import { createCardActionHandler } from "../src/feishu/card-actions.ts";
@@ -104,16 +111,44 @@ test("TC-F-RELEASE-002-31 勾选卡：七套口径可多选（不预选），提
   for (const name of ["体验审查", "新旧版本审查", "功能冲突审查", "发布前配置审查", "货币类型使用审查", "谷歌审核风险审查", "代码性能问题审查"]) {
     assert.ok(raw.includes(name), `缺少口径 ${name}`);
   }
-  const form = card.elements.find((el: any) => el.tag === "form");
+  // multi_select_static 与 form 都是 2.0 组件：卡结构不是 schema 2.0 时，飞书不报错但客户端
+  // 只显示「请升级至最新版本客户端，以查看内容」（2026-12-10 实测，用户以为点了没反应）
+  assert.equal(card.schema, "2.0", "勾选卡必须是 schema 2.0，否则 2.0 组件被客户端降级成一句提示");
+  assert.ok(Array.isArray(card.body?.elements), "2.0 卡的元素挂在 body.elements 下");
+  const form = card.body.elements.find((el: any) => el.tag === "form");
   const select = form?.elements.find((el: any) => el.name === "kinds");
   assert.ok(select, "勾选控件要叫 kinds，回调里按这个名字取值");
   assert.equal(select!.tag, "multi_select_static");
   assert.equal(select!.required, false, "飞书做不到「不勾禁用提交」，只能放行后由服务端拒绝");
   assert.equal(select!.options.length, 7);
-  const submit = buttons(card).find((btn) => btn.value.op === "review-start");
-  assert.ok(submit);
-  assert.equal(submit.value.version, "1.0");
-  assert.equal(submit.value.cwd, "/tmp/ws");
+  const submit = form!.elements.find((el: any) => el.tag === "button");
+  assert.ok(submit, "提交按钮必须放在 form 容器内，否则飞书 400（there is no submit button in the form container）");
+  assert.equal(submit!.name, REVIEW_SUBMIT_BUTTON_NAME, "behaviors 被丢时只能靠按钮 name 认回这是审查提交");
+  assert.equal(submit!.action_type, "form_submit");
+  assert.equal(submit!.form_action_type, "submit", "2.0 卡的提交按钮要写 form_action_type");
+  const callback = (submit!.behaviors ?? []).find((item: any) => item.type === "callback");
+  assert.ok(callback, "2.0 卡回传值必须写在 behaviors 里，顶层 value 会被整块丢弃");
+  assert.equal(callback!.value.op, "review-start");
+  assert.equal(callback!.value.version, "1.0");
+  assert.equal(callback!.value.cwd, "/tmp/ws");
+});
+
+test("TC-F-RELEASE-002-50 勾选卡标题能反解版本：behaviors 丢失时靠它兜底，不是本卡就不猜", () => {
+  const v2 = JSON.stringify({
+    schema: "2.0",
+    header: { title: { tag: "plain_text", content: "发版审查 · 临时任务集" } },
+    body: { elements: [] },
+  });
+  assert.equal(parseReviewPickCardVersion(v2), "临时任务集", "2.0 卡要能解出版本名");
+  const v1Wrapped = JSON.stringify({ card: { header: { title: { content: "发版审查 · 1.3.6" } } } });
+  assert.equal(parseReviewPickCardVersion(v1Wrapped), "1.3.6", "消息体外面多包一层 card 也要能解");
+  assert.equal(
+    parseReviewPickCardVersion(JSON.stringify({ header: { title: { content: "版本发布面板" } } })),
+    undefined,
+    "不是勾选卡就不猜版本",
+  );
+  assert.equal(parseReviewPickCardVersion("not json"), undefined);
+  assert.equal(parseReviewPickCardVersion(undefined), undefined);
 });
 
 test("TC-F-RELEASE-002-31 版本行：判据用 canCompleteVersion，且顶部报未归属条数", async () => {
