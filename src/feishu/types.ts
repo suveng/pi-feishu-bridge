@@ -43,6 +43,10 @@ export type FeishuConfig = {
   quotedMessageMaxChars?: number;
   /** 出站 API 最大重试次数（不含首次） */
   sendMaxRetries?: number;
+  /** WS 握手超时毫秒数（默认 15000）；超时后交给 SDK 重试循环 */
+  wsHandshakeTimeoutMs?: number;
+  /** WS 存活看门狗秒数（默认 90）：发 ping 后超过该窗口无任何入站帧则判死重连 */
+  wsPingTimeoutSec?: number;
   /**
    * 是否启用流式回复（默认 true）。
    * 使用飞书 CardKit streaming_mode，客户端按 print_step 逐字打印。

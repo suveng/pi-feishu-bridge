@@ -41,6 +41,7 @@ import { ReplyCard, resolveCardTarget } from "./reply-card.ts";
 import type { FeishuBridgeStore } from "./bridge-store.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
 import type { FeishuTransport } from "./transport.ts";
+import { formatWsConnectionStatus } from "./ws-status.ts";
 import type { FeishuMessage } from "./types.ts";
 
 /** `/restart` 的宿主实现由 Pi 适配器注入（只有它知道 daemon 启动形状与扩展入口） */
@@ -328,12 +329,15 @@ export class FeishuMessageHandler {
       const stateLine = st.hasActiveRun
         ? (st.activeStopped ? "⏹ 已停止" : "🟢 正在生成回复")
         : "⚪ 空闲";
+      // WS 连接健康度：旧版假 transport 没有该方法，可选调用兼容
+      const wsLine = formatWsConnectionStatus(transport.getWsConnectionStatus?.());
       await transport.replyText(
         msg.messageId,
         [
           "📊 当前状态",
           "",
           `状态: ${stateLine}`,
+          `连接: ${wsLine}`,
           `目录: ${st.cwd}`,
           `模型: ${model}`,
           `thinking: ${thinking.available ? thinking.currentLevel || "(unknown)" : "(unavailable)"}`,
