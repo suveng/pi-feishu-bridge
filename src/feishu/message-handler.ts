@@ -6,6 +6,7 @@ import { claimFeishuMessage, markFeishuMessage } from "./dedupe-store.ts";
 import { debugLog } from "./debug.ts";
 import { guardNearDuplicate, isDuplicateContent } from "./dedupe-guard.ts";
 import { dispatchPoolIntent } from "./pool-intent-dispatch.ts";
+import { sendCollectionIntakeCard } from "./pool-intent-actions.ts";
 import { loadConfig } from "./config.ts";
 import { handleConfigCommand } from "./config-command.ts";
 import { conversationKey, conversationLabel, buildPromptWithQuote, buildRequesterMarker, getCommandList, normalizeForDedupe, parseBotCommand, parseMessageInput, pruneRecentMap, stripRerunMarker, textSimilarity, NEAR_DUPLICATE_THRESHOLD } from "./messages.ts";
@@ -390,6 +391,13 @@ export class FeishuMessageHandler {
       // 首屏直接把「全部任务」清单带出来（用户要求：打开面板不仅展开任务二级菜单，还要自动查全部任务）
       if (command.command.kind === "panel") {
         await transport.createCard(msg.chatId, renderTaskListPanel(root, { cwd }));
+        return true;
+      }
+
+      // `/set [任务集]`：草稿直接入任务集（集选错会建错群，所以先弹预填卡确认）
+      if (command.command.kind === "draft-set") {
+        const hint = command.command.collection;
+        await sendCollectionIntakeCard({ transport, chatId: msg.chatId, messageId: msg.messageId, cwd, chatType: msg.chatType, ...(hint ? { collectionHint: hint } : {}) });
         return true;
       }
 

@@ -110,6 +110,11 @@ export type PoolCommand =
   /** `/pool-add` 不带参数：先看草稿再选池选集（卡片） */
   | { kind: "draft-card" }
   /**
+   * `/set [任务集]`：把会话草稿直接加入任务集（2026-12-10 黄智样要求）。
+   * 命令名取最短（/set），带上集名就预填进卡片，不带则按草稿里的集预填。
+   */
+  | { kind: "draft-set"; collection?: string }
+  /**
    * 2026-12-09 退役的旧命令：池与版本并入任务集后，这些命令不再执行业务逻辑，
    * 只回一句「现在该怎么做」的指引（见 RETIRED_POOL_COMMANDS）。
    */
@@ -136,6 +141,7 @@ export type PoolTask = {
 
 const POOL_COMMAND_NAMES = [
   "pool",
+  "set",
   "pool-undo",
   "pool-new",
   "pool-temp",
@@ -221,6 +227,10 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       if (tokens.length === 0) return { kind: "form", form: "pool-edit" };
       if (tokens.length < 2) return undefined;
       return { kind: "edit", id: tokens[0], text: tokens.slice(1).join(" ") };
+    }
+    case "set": {
+      // 一定弹卡片：草稿入集要用户点头（集选错会建错群、拉错人）
+      return { kind: "draft-set", collection: rest ? rest.slice(0, 30) : undefined };
     }
     case "pool-add": {
       // 不带参数：先看草稿（卡片里选池选集），带上池名则直接落库
@@ -1324,6 +1334,9 @@ export function runPoolCommand(
     case "draft-card":
       // 卡片由 handler 直接发；纯文本兜底
       return "看草稿并入池需要卡片，发送 /pool-add 即可。";
+    case "draft-set":
+      // 同上：卡片由 handler 直接发，走到这里说明调用方没接卡片，给一句能自救的提示
+      return "把草稿加入任务集需要卡片：发送 /set 即可。";
     case "edit": {
       const edited = appendNeedNote(pool.root, command.id, command.text, new Date());
       if (!edited.ok) return edited.error ?? "补充失败";

@@ -284,6 +284,118 @@ export function parseDraftIntakeValue(value: unknown, formValue?: unknown): Draf
   return { pool, collection };
 }
 
+/** `/set` 卡片提交后的动作：任务名 + 任务集（必填，集选错会建错群） */
+export type CollectionIntakeAction = { desc: string; collection: string };
+
+/**
+ * 生成「草稿加入任务集」卡片（`/set`，2026-12-10 黄智样要求）。
+ *
+ * 与「草稿入池」卡的区别：这张卡的唯一目的是归集 —— 任务名与任务集都**预填**草稿里的值，
+ * 用户最多改一处就能提交；池不再让选（2026-12-09 口径：池与版本并入任务集），沿用草稿里的池。
+ */
+export function buildCollectionIntakeCard(
+  draft: { title: string; desc: string; doc?: string; collection?: string },
+  ctx: {
+    /** 已登记的任务集：有就下拉，省得手打错名又建出重复集 */
+    collections?: Array<{ name: string }>;
+    /** 命令里带的集名（`/set v1.3.6`），优先级高于草稿里的集 */
+    collectionHint?: string;
+    /** 发卡时的工作区根：回调里拿不到会话 key，只能靠它找回 知识库/需求池 */
+    cwd: string;
+    /** 私聊拉全公司、群聊不拉（与自然语言登记卡同口径） */
+    session: "p2p" | "group";
+  },
+): Record<string, unknown> {
+  const title = (draft.title || draft.desc || "").trim();
+  const body: string[] = [`**草稿：**${title}`, "", `**描述：**${draft.desc}`];
+  if (draft.doc) {
+    const flat = draft.doc.replace(/\s+/g, " ");
+    body.push("", `**正文：**${flat.slice(0, 200)}${flat.length > 200 ? "…" : ""}`);
+  }
+  body.push("", "选了任务集会直接建群，任务进「规划中」；下面是草稿里已有的值，改完点确认即可。");
+
+  // 预填优先级：命令带的集名 > 草稿里的集名；超过 30 字截断（与建任务同口径）
+  const prefill = (ctx.collectionHint || draft.collection || "").trim().slice(0, 30);
+  const existing = (ctx.collections ?? []).map((item) => item.name);
+  const options: Array<Record<string, unknown>> = [];
+  if (prefill && !existing.includes(prefill)) {
+    // 预填的集还没登记：也要作为选项出现（下拉的 initial_option 必须是已有选项），标注「新建」
+    options.push({ text: { tag: "plain_text", content: `${prefill}（新建任务集）` }, value: prefill });
+  }
+  for (const name of existing.slice(0, MAX_CARD_COLLECTIONS)) {
+    options.push({ text: { tag: "plain_text", content: `${name}（任务集）` }, value: name });
+  }
+  const initial = prefill || existing[0] || "";
+  const collectionField =
+    options.length > 0
+      ? {
+          tag: "select_static",
+          name: "set_collection",
+          placeholder: { tag: "plain_text", content: "归到哪个任务集（必选）" },
+          initial_option: initial,
+          options,
+        }
+      : {
+          tag: "input",
+          name: "set_collection",
+          placeholder: { tag: "plain_text", content: "任务集名（不存在会自动新建）" },
+          max_length: 30,
+        };
+
+  return {
+    schema: "2.0",
+    config: { wide_screen_mode: true, update_multi: true },
+    header: {
+      template: "turquoise",
+      title: { tag: "plain_text", content: "把草稿加入任务集" },
+    },
+    body: {
+      elements: [
+        { tag: "markdown", content: body.join("\n") },
+        {
+          tag: "form",
+          name: "set_form",
+          elements: [
+            {
+              tag: "input",
+              name: "set_desc",
+              placeholder: { tag: "plain_text", content: "一句话说明要做什么（必填）" },
+              max_length: 200,
+              default_value: draft.desc || title,
+            },
+            collectionField,
+            {
+              tag: "button",
+              name: "set_submit",
+              text: { tag: "plain_text", content: "确认加入任务集" },
+              type: "primary",
+              action_type: "form_submit",
+              form_action_type: "submit",
+              value: { op: "draft-set", cwd: ctx.cwd, session: ctx.session },
+            },
+          ],
+        },
+        buttonRow([panelButton("← 返回任务池", { op: "back-to-pool" })]),
+      ],
+    },
+  };
+}
+
+/** 解析 `/set` 卡片回调：字段可能平铺也可能包在 form 里，与入池卡同口径 */
+export function parseCollectionIntakeValue(
+  value: unknown,
+  formValue?: unknown,
+): CollectionIntakeAction | undefined {
+  const raw = (value ?? {}) as Record<string, unknown>;
+  if (raw.op !== "draft-set") return undefined;
+  const packed = formValue && typeof formValue === "object" ? (formValue as Record<string, unknown>) : {};
+  const form = (packed.form && typeof packed.form === "object" ? packed.form : packed) as Record<string, unknown>;
+  const desc = typeof form.set_desc === "string" ? form.set_desc.trim().slice(0, 200) : "";
+  const collection = typeof form.set_collection === "string" ? form.set_collection.trim().slice(0, 30) : "";
+  // 缺字段不在这里拦：handler 要按「缺哪个」回不同提示，返回空串让它自己说
+  return { desc, collection };
+}
+
 /** 面板「设置 → 命令说明」的正文；斜杠命令只留 /pool，其余全在面板里点 */
 export function poolHelpText(): string {
   return [
@@ -295,6 +407,7 @@ export function poolHelpText(): string {
     "**任务集页** — 看任务集 / ＋新建任务集 / 集改名 / 删除任务集 / 集内任务整体换池",
     "**设置页** — 绑定阶段固定 @ 人（绑一次，之后任务流转到该阶段自动 @）/ 命令说明",
     "",
+    "· 想直接把草稿放进任务集：发 `/set`（弹卡，任务名与任务集都已预填）",
     "· 所有操作点完结果直接显示在面板里，不再另发消息",
     "· 面板一次只显示一个表单，填完点执行；刷新后输入框会清空（飞书卡片限制）",
     "· 建任务时任务集可不选（= 不归集），之后用「移入任务集」再归集",

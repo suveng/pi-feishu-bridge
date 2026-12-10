@@ -21,7 +21,12 @@ import {
   writePoolDraft,
 } from "../src/feishu/pool-draft.ts";
 import { parsePoolCommand, readPoolTasks, runPoolCommand } from "../src/feishu/requirement-pool.ts";
-import { buildDraftIntakeCard, parseDraftIntakeValue } from "../src/feishu/pool-cards.ts";
+import {
+  buildCollectionIntakeCard,
+  buildDraftIntakeCard,
+  parseCollectionIntakeValue,
+  parseDraftIntakeValue,
+} from "../src/feishu/pool-cards.ts";
 
 /** 造一个只含 `知识库/需求池` 的工作区 */
 function makeWorkspace(): string {
@@ -200,4 +205,63 @@ test("TC-POOL-117 有现成任务集时入池卡的任务集变下拉，「不�
     pool: "版本池",
     collection: "",
   });
+});
+
+test("TC-POOL-173 /set 解析：命令最短、集名可带；卡片把草稿的集与任务名预填好", () => {
+  // 2026-12-10 黄智样：「增加添加到任务集的指令(飞书斜杠命令越短越好)，弹出面板，能填的信息先预填」
+  assert.deepEqual(parsePoolCommand("/set"), { kind: "draft-set", collection: undefined });
+  assert.deepEqual(parsePoolCommand("/set v1.3.6"), { kind: "draft-set", collection: "v1.3.6" });
+
+  // 草稿里已有集：下拉直接选中它（initial_option 必须是 options 里的 value）
+  const card = buildCollectionIntakeCard(
+    { title: "历史音效", desc: "关掉滑动音效", doc: "背景说明", collection: "v1.3.6" },
+    { collections: [{ name: "v1.3.6" }, { name: "线上问题" }], cwd: "/tmp/ws", session: "p2p" },
+  ) as any;
+  const form = card.body.elements.find((e: any) => e.tag === "form");
+  assert.equal(form.name, "set_form");
+  const desc = form.elements.find((e: any) => e.name === "set_desc");
+  assert.equal(desc.default_value, "关掉滑动音效", "任务名预填草稿描述");
+  assert.equal(desc.max_length, 200);
+  const select = form.elements.find((e: any) => e.name === "set_collection");
+  assert.equal(select.tag, "select_static");
+  assert.equal(select.initial_option, "v1.3.6", "草稿里的集要预选上");
+  assert.deepEqual(select.options.map((o: any) => o.value), ["v1.3.6", "线上问题"]);
+  const button = form.elements.find((e: any) => e.name === "set_submit");
+  assert.equal(button.value.op, "draft-set");
+  assert.equal(button.value.session, "p2p");
+
+  // 命令带的集名优先于草稿；没登记过也要作为选项出现并标「新建」
+  const hintCard = buildCollectionIntakeCard(
+    { title: "草稿", desc: "一句话", collection: "旧集" },
+    { collections: [{ name: "线上问题" }], collectionHint: "新集", cwd: "/tmp/ws", session: "group" },
+  ) as any;
+  const hintSelect = hintCard.body.elements
+    .find((e: any) => e.tag === "form")
+    .elements.find((e: any) => e.name === "set_collection");
+  assert.equal(hintSelect.initial_option, "新集");
+  assert.match(hintSelect.options[0].text.content, /新建任务集/);
+
+  // 一个集都没有：退回输入框（可顺手新建），不再是下拉
+  const emptyCard = buildCollectionIntakeCard({ title: "草稿", desc: "一句话" }, {
+    collections: [],
+    cwd: "/tmp/ws",
+    session: "p2p",
+  }) as any;
+  const emptyInput = emptyCard.body.elements
+    .find((e: any) => e.tag === "form")
+    .elements.find((e: any) => e.name === "set_collection");
+  assert.equal(emptyInput.tag, "input");
+  assert.equal(emptyInput.max_length, 30);
+
+  // 回调解析：缺 op 不认；字段平铺与包在 form 里都认
+  assert.equal(parseCollectionIntakeValue({ op: "draft-set" }, {}).desc, "");
+  assert.deepEqual(parseCollectionIntakeValue({ op: "draft-set" }, { set_desc: " 一句话 ", set_collection: "新集" }), {
+    desc: "一句话",
+    collection: "新集",
+  });
+  assert.deepEqual(
+    parseCollectionIntakeValue({ op: "draft-set" }, { form: { set_desc: "包一层", set_collection: "a" } }),
+    { desc: "包一层", collection: "a" },
+  );
+  assert.equal(parseCollectionIntakeValue({ op: "draft-add" }, {}), undefined);
 });

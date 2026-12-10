@@ -264,6 +264,7 @@ export function getCommandList(): string {
     "",
     "【任务池：只保留 /pool 面板】",
     "/pool — 任务池按钮面板：任务（建 / 看 / 改 / 换池 / 归集 / 推进 / 同步）、版本、任务集、设置（阶段 @ 人）",
+    "/set [任务集] — 把会话里的需求草稿直接加入任务集（弹卡，任务名与集已预填；带了集名就以它为准）",
     "旧命令（/pool-new、/pool-push、/collection-new、/version-new、/stage-owners 等）仍可手打，但已不在斜杠面板展示。",
     "",
     "【Pi 流程命令】交回 Pi 执行（仅 Pi runtime，见 .pi/extensions/knowledge-flow）",

@@ -7,15 +7,19 @@
  *
  * 2026-12-09 口径：任务集只有一种，选集即归集（建群），不推进阶段；
  * 版本号不再是独立维度，表单里的版本输入只在「没选集」时用来提示用户改选集。
+ *
+ * 2026-12-10：多一条 `/set`（黄智样要求「草稿直接加入任务集」），与草稿入池卡共用落库+归集两步，
+ * 区别只在卡片字段（预填任务名与任务集、不再让选池）。
  */
 import { debugLog } from "./debug.ts";
 import { loadConfig } from "./config.ts";
 import { resolveUserName } from "./user-name.ts";
 import { readPoolIntentForm } from "./nl-pool-intent.ts";
-import { parseDraftIntakeValue } from "./pool-cards.ts";
+import { buildCollectionIntakeCard, parseCollectionIntakeValue, parseDraftIntakeValue } from "./pool-cards.ts";
 import { createPlannedTask, poolRootOf } from "./requirement-pool.ts";
 import { applyCollectionAssignment } from "./collection-provision.ts";
 import { clearPoolDraft, readPoolDraft } from "./pool-draft.ts";
+import { readCollections } from "./collections.ts";
 import type { FeishuTransport } from "./transport.ts";
 import type { FeishuCardAction } from "./types.ts";
 
@@ -77,6 +81,110 @@ export async function handleDraftAddCard({ action, transport, cwd }: CardInput):
   }
   await transport.sendText(action.chatId, lines.join("\n"));
   debugLog("feishu.pool.draft_added", { pool: draftAction.pool, collection: draftAction.collection });
+}
+
+/**
+ * `/set`：把「草稿加入任务集」卡发出去（读草稿 → 找现成集 → 组卡）。
+ *
+ * 发卡逻辑放这里而不是 message-handler：那个文件已经 490+ 行（硬上限 500），
+ * 而且这张卡的字段组装与同文件的提交回调搭在一起，改预填时只改一处。
+ */
+export async function sendCollectionIntakeCard(input: {
+  transport: FeishuTransport;
+  chatId: string;
+  messageId: string;
+  cwd: string;
+  /** 命令里带的集名（/set v1.3.6），优先于草稿里的集 */
+  collectionHint?: string;
+  /** 群聊里点的卡片不拉全体成员（与提交回调同口径） */
+  chatType?: string;
+}): Promise<void> {
+  const root = poolRootOf(input.cwd);
+  if (!root) {
+    await input.transport.replyText(input.messageId, "当前工作区下没有 知识库/需求池，无法建任务。");
+    return;
+  }
+  const draft = readPoolDraft(input.cwd);
+  if (!draft) {
+    // 没草稿时不要弹空表单：用户会以为机器人丢了内容，先告诉他怎么存草稿
+    await input.transport.replyText(
+      input.messageId,
+      "还没有需求草稿。先在会话里把需求聊成形，我存好草稿后再发 /set。",
+    );
+    return;
+  }
+  const collections = readCollections(root).map((item) => ({ name: item.name }));
+  await input.transport.createCard(
+    input.chatId,
+    buildCollectionIntakeCard(draft, {
+      collections,
+      ...(input.collectionHint ? { collectionHint: input.collectionHint } : {}),
+      cwd: input.cwd,
+      session: input.chatType === "group" ? "group" : "p2p",
+    }),
+  );
+}
+
+/**
+ * `/set` 卡片：读草稿 → 建任务 → 删草稿 → 归集建群。
+ *
+ * 与草稿入池卡分开写的理由：这张卡的业务口径就是「一定归集」（集缺了不落库），
+ * 合进 handleDraftAddCard 会把「归不归集」变成一个参数，两条分支反而更难读。
+ */
+export async function handleCollectionSetCard({ action, transport, cwd }: CardInput): Promise<void> {
+  if (!transport) {
+    debugLog("feishu.pool.collection_set_skipped", { reason: "no_transport" });
+    return;
+  }
+  const payload = parseCollectionIntakeValue(action.value, action.formValue);
+  if (!payload) return;
+  if (!payload.desc) {
+    await transport.sendText(action.chatId, "任务名不能为空：在卡片里填一句说明再点「确认加入任务集」。");
+    return;
+  }
+  if (!payload.collection) {
+    await transport.sendText(action.chatId, "请先选或填一个任务集（集名不存在会自动新建），否则不知道该归到哪。");
+    return;
+  }
+  const cardValue = action.value as { cwd?: string; session?: string } | undefined;
+  const draftCwd = cwd || cardValue?.cwd || process.cwd();
+  const draftRoot = poolRootOf(draftCwd);
+  if (!draftRoot) {
+    await transport.sendText(action.chatId, "当前工作区下没有 知识库/需求池，无法建任务。");
+    return;
+  }
+  const draft = readPoolDraft(draftCwd);
+  // 草稿可能已被删/过期：任务名和正文还能用卡片里的，但正文只能缺失，得告诉用户
+  const pool = draft?.pool === "版本池" ? "版本池" : "临时池";
+  const created = createPlannedTask(draftRoot, {
+    desc: payload.desc,
+    doc: draft?.doc,
+    pool,
+    // 先建未归集，归集交给下面的 applyCollectionAssignment（保证建群与归属两步都在）
+    requester: action.operatorOpenId,
+    requesterName: await resolveUserName(action.operatorOpenId ?? "", loadConfig()),
+    now: new Date(),
+  });
+  if (!created.ok || !created.id) {
+    await transport.sendText(action.chatId, `建任务失败：${created.error ?? "未知原因"}`);
+    return;
+  }
+  // 落库成功立刻删草稿，避免下次 /set 把同一份草稿重复建任务
+  if (draft) clearPoolDraft(draftCwd);
+  const assigned = await applyCollectionAssignment({
+    transport,
+    cwd: draftCwd,
+    taskRef: created.id,
+    collection: payload.collection,
+    operatorOpenId: action.operatorOpenId,
+    // 群聊里点的卡片不拉全体成员（与自然语言登记卡同口径）
+    includeEveryone: cardValue?.session !== "group",
+  });
+  const lines = [`已把草稿加入任务集「${payload.collection}」：${created.id}`];
+  if (!draft) lines.push("（草稿已过期或被删，正文未带上，只有卡片里的一句话说明）");
+  lines.push(...assigned.lines);
+  await transport.sendText(action.chatId, lines.join("\n"));
+  debugLog("feishu.pool.collection_set", { id: created.id, collection: payload.collection });
 }
 
 /** 自然语言建任务卡片：建任务 → 选了集就归集建群 */

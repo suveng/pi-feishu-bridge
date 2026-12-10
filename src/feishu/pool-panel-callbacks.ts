@@ -15,7 +15,7 @@ import { parsePoolPanelActionValue, parsePoolPushActionValue } from "./pool-card
 import { handlePoolPanelAction, renderCollectionsPage, renderPoolPanel, renderTaskListPanel } from "./pool-panel-actions.ts";
 import { collectionMembers, createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { applyCollectionAssignment, applyCollectionDelete } from "./collection-provision.ts";
-import { handleDraftAddCard, handleNlNewCard } from "./pool-intent-actions.ts";
+import { handleCollectionSetCard, handleDraftAddCard, handleNlNewCard } from "./pool-intent-actions.ts";
 import { isVersionCollection } from "./collection-version.ts";
 import { provisionGroupsFor } from "./provision-groups.ts";
 import { isVersionClosed, matchExistingVersion } from "./versions.ts";
@@ -67,6 +67,7 @@ const POOL_OPS = new Set([
   "stage-owners-bind",
   "stage-owners-clear",
   "draft-add",
+  "draft-set",
   "nl-new",
 ]);
 
@@ -457,6 +458,11 @@ export async function handlePoolCardCallback(input: {
     const draftValue = action.value as { op?: string } | undefined;
     if (draftValue?.op === "draft-add") {
       await handleDraftAddCard({ action, transport });
+      return;
+    }
+    // `/set` 卡片：草稿 → 建任务 → 归集建群（集必填）
+    if (draftValue?.op === "draft-set") {
+      await handleCollectionSetCard({ action, transport });
       return;
     }
     const nlValue = action.value as { op?: string; session?: string; cwd?: string } | undefined;

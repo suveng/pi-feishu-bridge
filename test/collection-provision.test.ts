@@ -1,6 +1,6 @@
 /**
  * 归集执行层（applyCollectionAssignment）与两条建任务卡片的用例
- * （TC-POOL-135/136/137/138/139/141/141c/142/144/149）。
+ * （TC-POOL-135/136/137/138/139/141/141c/142/144/149/172）。
  *
  * 全部走真实文件系统（临时目录）+ 假 transport：执行层要读盘、写字段、建群、发说明，
  * 只有 transport 换成记录器，其余全是真代码 —— 这样「有没有写 collection」「建了几次群」都能断言。
@@ -9,11 +9,11 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyCollectionAssignment } from "../src/feishu/collection-provision.ts";
-import { handleDraftAddCard, handleNlNewCard } from "../src/feishu/pool-intent-actions.ts";
+import { handleCollectionSetCard, handleDraftAddCard, handleNlNewCard } from "../src/feishu/pool-intent-actions.ts";
 import type { FeishuTransport } from "../src/feishu/transport.ts";
 
 type Call = { url: string; method: string; data?: unknown };
@@ -289,4 +289,62 @@ test("TC-POOL-141c 自然语言建任务：选集归集建群；只填版本号�
   const text = sent.join("\n");
   assert.ok(text.includes("版本号已并入任务集"), text);
   assert.equal(chatCreates(calls).length, 0);
+});
+
+test("TC-POOL-172 /set 卡片：草稿→建任务→归集建群→删草稿；集为空时不落库", async () => {
+  // 2026-12-10 黄智样要求：一条最短命令就把对话里的草稿加进任务集
+  const { root, pool } = makeWorkspace();
+  mkdirSync(join(root, ".pi", "feishu"), { recursive: true });
+  const draftFile = join(root, ".pi", "feishu", "pool-draft.json");
+  writeFileSync(
+    draftFile,
+    JSON.stringify({ title: "历史音效", desc: "关掉滑动音效", doc: "正文：列表滚动不该出声" }),
+    "utf8",
+  );
+  const calls: Call[] = [];
+  const sent: string[] = [];
+  const transport = {
+    ...makeTransport(calls),
+    sendText: async (_chatId: string, text: string) => {
+      sent.push(text);
+      return { ok: true };
+    },
+  } as unknown as FeishuTransport;
+
+  // 缺任务集：必须拦下，不许建出「无归属」的任务
+  await handleCollectionSetCard({
+    transport,
+    cwd: root,
+    action: {
+      chatId: "oc_chat",
+      operatorOpenId: "ou_operator",
+      value: { op: "draft-set", cwd: root, session: "p2p" },
+      formValue: { set_desc: "关掉滑动音效", set_collection: "" },
+    } as never,
+  });
+  assert.ok(sent.join("\n").includes("请先选或填一个任务集"), sent.join("|"));
+  assert.equal(chatCreates(calls).length, 0);
+
+  sent.length = 0;
+  await handleCollectionSetCard({
+    transport,
+    cwd: root,
+    action: {
+      chatId: "oc_chat",
+      operatorOpenId: "ou_operator",
+      value: { op: "draft-set", cwd: root, session: "p2p" },
+      formValue: { set_desc: "关掉滑动音效", set_collection: "v1.3.7" },
+    } as never,
+  });
+  const text = sent.join("\n");
+  assert.ok(text.includes("已把草稿加入任务集「v1.3.7」"), text);
+  assert.equal(chatCreates(calls).length, 1, "选集就要建群");
+  // 草稿落库即删，避免同一份草稿被 /set 二次建任务
+  assert.equal(existsSync(draftFile), false);
+  // 任务进「规划中」且归属写成了目标集；正文来自草稿
+  const plannedDirs = readdirSync(join(pool, "规划中"));
+  assert.equal(plannedDirs.length, 1, plannedDirs.join(","));
+  const manifest = readManifest(join(pool, "规划中", plannedDirs[0]));
+  assert.equal(manifest.collection, "v1.3.7");
+  assert.match(readFileSync(join(pool, "规划中", plannedDirs[0], "01-需求.md"), "utf8"), /列表滚动不该出声/);
 });
