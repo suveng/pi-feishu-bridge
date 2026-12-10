@@ -39,7 +39,8 @@ import {
 /**
  * 把一条任务归到目标集（四个入口共用：参数表单 task-move、/pool-add、nl-new、面板新建）。
  *
- * `taskRef` 可以是需求ID，也可以是规划中清单的序号（表单下拉传的就是序号）。
+ * `taskRef` 可以是需求ID，也可以是规划中清单的序号（表单下拉 2026-12-10 起一律传需求ID，
+ * 序号只留给用户手输 `/task-move 3 <任务集>` 这类文本命令）。
  * 2026-12-09 口径：归集只写归属、不改阶段；集名不再按版本号形态解释。
  */
 export async function applyCollectionAssignment(input: {

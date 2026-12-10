@@ -108,15 +108,32 @@ function withPreset(
   return hit ? { ...select, initial_option: hit.value } : select;
 }
 
-/** 任务下拉选项：用「序号」当值，和 /task-move 3 这类文本命令共用同一套寻址 */
+/**
+ * 任务下拉选项：值统一用**需求ID**。
+ *
+ * 2026-12-10 黄智样报「全部任务列表点移入任务集没有默认选中该任务」：原先规划中任务用序号（1/2/3）当值，
+ * 而已推进任务用需求ID，行内按钮带过来的预选值一律是需求ID → 规划中的任务永远命中不了，预选失效。
+ * 序号还会随清单变化错位（表单开着时别的会话推进/删任务，提交后就作用到别的任务上）；
+ * 需求ID 不变，表单渲染多久都不会指错。序号寻址只留给 `/task-move 3 …` 这类手输文本命令（提交侧仍认）。
+ */
 function taskOptions(tasks: PoolTask[], promoted: ArgFormPromoted[]) {
+  // 显示仍带序号，方便和面板清单对上号；值用需求ID
   const options = tasks.slice(0, MAX_FORM_TASKS).map((task, index) =>
-    plainOption(`${index + 1}. ${task.id} · ${task.name}`, String(index + 1)),
+    plainOption(`${index + 1}. ${task.id} · ${task.name}`, task.id),
   );
   for (const item of promoted.slice(0, MAX_FORM_TASKS)) {
     options.push(plainOption(`${item.id} · ${item.name}（${item.stage}）`, item.id));
   }
   return options;
+}
+
+/** 任务当前所在任务集（预选「选任务集」下拉用；未归集或找不到返回空串，即不预选） */
+function collectionOfTask(data: ArgFormData, taskId?: string): string {
+  const wanted = (taskId ?? "").trim();
+  if (!wanted) return "";
+  const hit =
+    data.planning.find((task) => task.id === wanted) ?? data.promoted.find((item) => item.id === wanted);
+  return (hit?.collection ?? "").trim();
 }
 
 /**
@@ -226,7 +243,14 @@ export function buildArgFormElements(
   if (kind === "task-move") {
     const options = data.collections.slice(0, MAX_FORM_ITEMS).map((item) => plainOption(item.name, item.name));
     if (options.length > 0) {
-      elements.push({ tag: "select_static", name: "v2", placeholder: { tag: "plain_text", content: "选任务集" }, options, required: true });
+      // 预选该任务当前所在的集（2026-12-10 黄智样：打开表单要能看见它现在归在哪个集）
+      elements.push(
+        withPreset(
+          { tag: "select_static", name: "v2", placeholder: { tag: "plain_text", content: "选任务集" }, options, required: true },
+          options,
+          collectionOfTask(data, optionsOverride?.presetTaskId),
+        ),
+      );
     } else {
       elements.push(inputElement("v2", "任务集名", `没有现成任务集，填一个（含「${UNASSIGNED_COLLECTION}」会被忽略）`, true));
     }

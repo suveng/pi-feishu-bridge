@@ -119,3 +119,34 @@ test("TC-POOL-143 归集下拉含全部已推进任务（含未归集），换�
   const presetJson = JSON.stringify(buildArgFormCard("task-move", withCollection, { presetTaskId: "R-20261130-已推进" }));
   assert.ok(presetJson.includes("initial_option") && presetJson.includes("R-20261130-已推进"), presetJson);
 });
+
+test("TC-POOL-174 行内「移入任务集」打开表单：预选该任务，并预选它当前所在的集", () => {
+  const collected = {
+    ...data,
+    planning: planning.map((task) => (task.id === "R-20261201-任务1" ? { ...task, collection: "线上问题" } : task)),
+  };
+  const card = buildArgFormCard("task-move", collected, { presetTaskId: "R-20261201-任务1" });
+  assert.ok(card, "有任务集时应该出卡片");
+  const form = (card as any).elements.find((el: any) => el.tag === "form");
+  const selects = (form.elements as any[]).filter((el: any) => el.tag === "select_static");
+  assert.equal(selects.length, 2, "任务 + 任务集两个下拉");
+  const [taskSelect, collectionSelect] = selects;
+  // 值统一用需求ID：规划中任务不能再用序号，否则行内按钮传来的需求ID 永远命不中
+  assert.deepEqual(
+    taskSelect.options.map((option: any) => option.value),
+    [...planning.map((task) => task.id), "R-20261130-已推进"],
+  );
+  assert.equal(taskSelect.initial_option, "R-20261201-任务1", "打开表单要默认选中被点的那个任务");
+  assert.equal(collectionSelect.initial_option, "线上问题", "任务集下拉要预选它当前所在的集");
+
+  // 未归集的任务：只预选任务本身，任务集下拉不许瞎选一个
+  const blank = buildArgFormCard(
+    "task-move",
+    { ...data, collections: [{ name: "线上问题", pool: "临时池" }, { name: "版本集", pool: "版本池" }] },
+    { presetTaskId: "R-20261201-任务2" },
+  );
+  const blankForm = (blank as any).elements.find((el: any) => el.tag === "form");
+  const blankSelects = (blankForm.elements as any[]).filter((el: any) => el.tag === "select_static");
+  assert.equal(blankSelects[0].initial_option, "R-20261201-任务2");
+  assert.equal(blankSelects[1].initial_option, undefined, "未归集的任务不该被预选到任何集");
+});
