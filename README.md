@@ -135,7 +135,9 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
   （`learnApproval.approvalCode`）下的待办——同意/拒绝固定用该 approval_code，
   别的定义的实例列出来也点不动；未配置时发配置引导卡。待办列表是个人数据，
   `/approvals` 仅限私聊；卡片被转发到群后点「刷新列表」同样被拒（按会话类型校验，
-  确认不了会话类型也拒绝，fail-closed）。
+  确认不了会话类型也拒绝，fail-closed）。`tasks/query` 按 `page_token` 顺序翻页直到
+  `has_more=false`，上限 10 页 × 50 条 = 500 条（交互式命令，延迟可控）；扫到上限仍有更多时
+  卡片明示「列表可能不完整」，不静默截断。
 
 配置（`<工作区>/.pi/feishu/config.pi.json`）：
 
