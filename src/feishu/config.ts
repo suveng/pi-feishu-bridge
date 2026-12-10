@@ -6,6 +6,20 @@ import { applyRuntimeOverrides, getRuntimeOverrides, setRuntimeOverridesPath } f
 import type { CardActionMode, Domain, FeishuConfig, GroupPolicy, LearnApprovalConfig } from "./types.ts";
 
 /**
+ * WS 握手超时默认值（毫秒）。只覆盖 WS open/error 握手阶段（不含 pullConnectConfig
+ * 的 HTTP 阶段）；不设时握手在代理/NAT 卡死的路径上可能无限挂起，
+ * 15s 足够覆盖正常跨国握手，超时后交给 SDK 重试循环。
+ */
+export const DEFAULT_WS_HANDSHAKE_TIMEOUT_MS = 15_000;
+/**
+ * WS 存活看门狗默认值（秒）。SDK 语义：每次发 ping 后启动计时，窗口内收到任何
+ * 入站帧（pong/事件）即取消；它从「发 ping」起算而不是从「上次收帧」起算，
+ * 所以与服务端 ping 间隔（默认 120s，由 pong 下发）无关，90s 不会误杀健康连接，
+ * 只会在 pong 真的丢失时触发重连。
+ */
+export const DEFAULT_WS_PING_TIMEOUT_SEC = 90;
+
+/**
  * Feishu 数据根目录。**跟着工作区走**：默认 `<工作区根>/.pi/feishu`，
  * 设了 `FEISHU_DATA_DIR` 则用显式值（见 instance.ts）。
  */
@@ -92,6 +106,8 @@ export const DEFAULT_CONFIG: Pick<
   | "promptNotifySec"
   | "promptTimeoutSec"
   | "sendMaxRetries"
+  | "wsHandshakeTimeoutMs"
+  | "wsPingTimeoutSec"
   | "streamingReply"
   | "streamPrintFrequencyMs"
   | "streamPrintStep"
@@ -121,6 +137,8 @@ export const DEFAULT_CONFIG: Pick<
   promptNotifySec: 180,
   promptTimeoutSec: 0,
   sendMaxRetries: 2,
+  wsHandshakeTimeoutMs: DEFAULT_WS_HANDSHAKE_TIMEOUT_MS,
+  wsPingTimeoutSec: DEFAULT_WS_PING_TIMEOUT_SEC,
   streamingReply: true,
   // 正在生成时又收到新消息：默认排队（与历史行为一致），可改 interrupt 立即打断
   messageDelivery: "queue",
@@ -283,6 +301,8 @@ function applyRuntimeDefaults(cfg: FeishuConfig): FeishuConfig {
     promptNotifySec: numberOr(cfg.promptNotifySec, DEFAULT_CONFIG.promptNotifySec!),
     promptTimeoutSec: numberOr(cfg.promptTimeoutSec, DEFAULT_CONFIG.promptTimeoutSec!),
     sendMaxRetries: cfg.sendMaxRetries ?? DEFAULT_CONFIG.sendMaxRetries,
+    wsHandshakeTimeoutMs: cfg.wsHandshakeTimeoutMs ?? DEFAULT_CONFIG.wsHandshakeTimeoutMs,
+    wsPingTimeoutSec: cfg.wsPingTimeoutSec ?? DEFAULT_CONFIG.wsPingTimeoutSec,
     streamingReply: cfg.streamingReply ?? DEFAULT_CONFIG.streamingReply,
     messageDelivery: cfg.messageDelivery ?? DEFAULT_CONFIG.messageDelivery,
     streamPrintFrequencyMs: cfg.streamPrintFrequencyMs ?? DEFAULT_CONFIG.streamPrintFrequencyMs,
@@ -332,6 +352,8 @@ export function loadBaseConfig(): FeishuConfig | undefined {
       promptNotifySec: parseEnvSeconds(env("PROMPT_NOTIFY_SEC")) ?? DEFAULT_CONFIG.promptNotifySec!,
       promptTimeoutSec: parseEnvSeconds(env("PROMPT_TIMEOUT_SEC")) ?? DEFAULT_CONFIG.promptTimeoutSec!,
       sendMaxRetries: parsePositiveInt(env("SEND_MAX_RETRIES"), DEFAULT_CONFIG.sendMaxRetries!),
+      wsHandshakeTimeoutMs: parsePositiveInt(env("WS_HANDSHAKE_TIMEOUT_MS"), DEFAULT_CONFIG.wsHandshakeTimeoutMs!),
+      wsPingTimeoutSec: parsePositiveInt(env("WS_PING_TIMEOUT_SEC"), DEFAULT_CONFIG.wsPingTimeoutSec!),
       streamingReply: parseBool(env("STREAMING_REPLY"), DEFAULT_CONFIG.streamingReply!),
       streamPrintFrequencyMs: parsePositiveInt(env("STREAM_PRINT_FREQUENCY_MS"), DEFAULT_CONFIG.streamPrintFrequencyMs!),
       streamPrintStep: parsePositiveInt(env("STREAM_PRINT_STEP"), DEFAULT_CONFIG.streamPrintStep!),
@@ -375,6 +397,8 @@ export function loadBaseConfig(): FeishuConfig | undefined {
     promptNotifySec: numberOr(cfg.promptNotifySec, DEFAULT_CONFIG.promptNotifySec!),
     promptTimeoutSec: numberOr(cfg.promptTimeoutSec, DEFAULT_CONFIG.promptTimeoutSec!),
     sendMaxRetries: cfg.sendMaxRetries,
+    wsHandshakeTimeoutMs: parsePositiveInt(cfg.wsHandshakeTimeoutMs, DEFAULT_CONFIG.wsHandshakeTimeoutMs!),
+    wsPingTimeoutSec: parsePositiveInt(cfg.wsPingTimeoutSec, DEFAULT_CONFIG.wsPingTimeoutSec!),
     streamingReply: cfg.streamingReply,
     messageDelivery: cfg.messageDelivery,
     streamPrintFrequencyMs: cfg.streamPrintFrequencyMs,
