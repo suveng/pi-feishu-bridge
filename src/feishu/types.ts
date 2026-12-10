@@ -23,6 +23,13 @@ export type FeishuConfig = {
   cardActionWebhookHost?: string;
   cardActionWebhookPort?: number;
   cardActionWebhookPath?: string;
+  /**
+   * 开发者后台「事件与回调」的 Verification Token：webhook 模式卡片回调的签名校验。
+   * 未设置时 webhook 通道不做签名校验（启动时打警告）；WS 通道不需要。
+   */
+  verificationToken?: string;
+  /** 开发者后台「事件与回调」的 Encrypt Key：webhook 回调的解密与签名校验。 */
+  encryptKey?: string;
   language?: "zh" | "en";
   /**
    * 版本完结播报群的 chat_id（【运营&项目沟通群】）。

@@ -4,6 +4,8 @@
  * 安全关键用例（必红自检对象）：
  *   - 非当前审批人点同意/拒绝 → 只回 toast，绝不发出 tasks/approve|reject 请求
  *   - 非发起人点撤回/催办 → 同上
+ *   - 待办列表只列配置的审批定义（别的定义/缺 definition_code 的不进列表）
+ *   - 「刷新列表」按钮与 /approvals 同口径：非私聊/会话类型确认不了 → 拒绝，绝不查待办
  * 其余：订阅失败退回 5s 轮询、订阅成功 60s 安全网、WS 事件终态收尾、
  *       缺权限发授权卡（带重试）、缺配置发引导卡、催办私信只发 PENDING 审批人。
  */
@@ -31,7 +33,7 @@ const DETAIL = {
 
 type Route = (args: { url: string; method: string; params?: any; data?: any }) => any;
 
-function makeFake(route?: Route) {
+function makeFake(route?: Route, opts?: { approvalCode?: string | null }) {
   const apiCalls: any[] = [];
   const sentCards: Array<{ chatId: string; card: any }> = [];
   const updated: Array<{ messageId: string; card: any }> = [];
@@ -45,7 +47,10 @@ function makeFake(route?: Route) {
     }
     if (args.url.endsWith("/subscribe")) return { code: 0, data: {} };
     if (args.url === "/open-apis/approval/v4/tasks/query") {
-      return { code: 0, data: { tasks: [{ task_id: "t1", process_id: "IC", title: "进化审批" }] } };
+      return { code: 0, data: { tasks: [{ task_id: "t1", process_id: "IC", title: "进化审批", definition_code: "AC" }] } };
+    }
+    if (args.method === "GET" && args.url.startsWith("/open-apis/im/v1/chats/")) {
+      return { code: 0, data: { chat_mode: "p2p" } };
     }
     return { code: 0, data: {} };
   };
@@ -66,9 +71,10 @@ function makeFake(route?: Route) {
       texts.push({ chatId, text });
     },
   };
+  const approvalCode = opts?.approvalCode === null ? undefined : (opts?.approvalCode ?? "AC");
   const service = new FeishuApprovalService({
     getTransport: () => transport as any,
-    getConfig: () => ({ learnApproval: { approvalCode: "AC" }, appId: "cli_x" }),
+    getConfig: () => ({ learnApproval: approvalCode ? { approvalCode } : undefined, appId: "cli_x" }),
     configPath: "/tmp/config.pi.json",
     now: () => clock,
     setInterval: (fn, ms) => {
@@ -81,8 +87,8 @@ function makeFake(route?: Route) {
     service, apiCalls, sentCards, updated, texts, ticks,
     advance: (ms: number) => { clock += ms; },
     runTick: async () => { for (const t of ticks) await t.fn(); },
-    action: (value: unknown, operatorOpenId: string) =>
-      service.handleAction({ messageId: "om_1", chatId: "oc_chat", operatorOpenId, value }),
+    action: (value: unknown, operatorOpenId: string, chatId: string | null = "oc_chat") =>
+      service.handleAction({ messageId: "om_1", chatId: chatId ?? undefined, operatorOpenId, value }),
     callsTo: (urlPart: string) => apiCalls.filter((c) => c.url.includes(urlPart)),
   };
 }
@@ -334,6 +340,90 @@ test("pendingListCard：列出待办；缺权限时发授权卡且重试指向 l
   const scopeCard: any = await denied.service.pendingListCard("ou_approver");
   assert.ok(cardTexts(scopeCard).includes("approval:approval:readonly"));
   assert.ok(JSON.stringify(scopeCard).includes("pi_feishu_appr_list"));
+});
+
+/* ---------------- 安全关键：待办列表与审批定义同口径 ---------------- */
+
+test("安全：待办列表只列配置的审批定义——别的定义/缺 definition_code 的实例不进列表", async () => {
+  const f = makeFake((args) => {
+    if (args.url === "/open-apis/approval/v4/tasks/query") {
+      return {
+        code: 0,
+        data: {
+          tasks: [
+            { task_id: "t1", process_id: "IC_MINE", title: "本定义待办", definition_code: "AC" },
+            { task_id: "t2", process_id: "IC_FOREIGN", title: "别的定义待办", definition_code: "OTHER" },
+            { task_id: "t3", process_id: "IC_UNKNOWN", title: "缺定义字段待办" },
+          ],
+        },
+      };
+    }
+    return { code: 0, data: {} };
+  });
+  const card: any = await f.service.pendingListCard("ou_approver");
+  const text = cardTexts(card);
+  assert.ok(text.includes("IC_MINE"));
+  assert.ok(!text.includes("IC_FOREIGN"), "别的审批定义的实例不能出现在列表里（同意/拒绝会用配置的 approval_code，点了必被飞书拒）");
+  assert.ok(!text.includes("IC_UNKNOWN"), "缺 definition_code 的任务 fail-closed 丢弃");
+  assert.ok(JSON.stringify(card).includes("待办审批（1）"));
+});
+
+test("未配置 approvalCode：待办列表发配置引导卡，不查待办", async () => {
+  const f = makeFake(undefined, { approvalCode: null });
+  const card: any = await f.service.pendingListCard("ou_approver");
+  assert.ok(cardTexts(card).includes("learnApproval.approvalCode"));
+  assert.equal(f.callsTo("/tasks/query").length, 0);
+});
+
+/* ---------------- 安全关键：「刷新列表」按钮的私聊门 ---------------- */
+
+test("安全：私聊里点「刷新列表」→ 正常出列表", async () => {
+  const f = makeFake();
+  const result: any = await f.action({ action: "pi_feishu_appr_list" }, "ou_approver");
+  assert.ok(result?.header, "私聊应返回列表卡");
+  assert.equal(f.callsTo("/tasks/query").length, 1);
+});
+
+test("安全：卡片被转发到群后点「刷新列表」→ toast 拒绝，绝不查待办", async () => {
+  const f = makeFake((args) => {
+    if (args.method === "GET" && args.url.startsWith("/open-apis/im/v1/chats/")) {
+      return { code: 0, data: { chat_mode: "group" } };
+    }
+    return { code: 0, data: {} };
+  });
+  const result: any = await f.action({ action: "pi_feishu_appr_list" }, "ou_approver");
+  assert.equal(result?.toast?.type, "error");
+  assert.ok(String(result?.toast?.content).includes("私聊"));
+  assert.equal(f.callsTo("/tasks/query").length, 0, "群聊里绝不能把个人待办列表服出来");
+});
+
+test("安全：会话信息查失败/业务码非 0 → fail-closed 拒绝，不查待办", async () => {
+  const denied = makeFake((args) => {
+    if (args.method === "GET" && args.url.startsWith("/open-apis/im/v1/chats/")) {
+      return { code: 99991672, msg: "Access denied [im:chat:readonly]" };
+    }
+    return { code: 0, data: {} };
+  });
+  const r1: any = await denied.action({ action: "pi_feishu_appr_list" }, "ou_approver");
+  assert.equal(r1?.toast?.type, "error");
+  assert.equal(denied.callsTo("/tasks/query").length, 0);
+
+  const thrown = makeFake((args) => {
+    if (args.method === "GET" && args.url.startsWith("/open-apis/im/v1/chats/")) {
+      throw new Error("network down");
+    }
+    return { code: 0, data: {} };
+  });
+  const r2: any = await thrown.action({ action: "pi_feishu_appr_list" }, "ou_approver");
+  assert.equal(r2?.toast?.type, "error");
+  assert.equal(thrown.callsTo("/tasks/query").length, 0);
+});
+
+test("安全：回调缺 chatId → 无法确认会话类型，拒绝并绝不查待办", async () => {
+  const f = makeFake();
+  const result: any = await f.action({ action: "pi_feishu_appr_list" }, "ou_approver", null);
+  assert.equal(result?.toast?.type, "error");
+  assert.equal(f.callsTo("/tasks/query").length, 0);
 });
 
 /* ---------------- SDK v1 事件分派前提 ---------------- */

@@ -198,6 +198,17 @@ export class FeishuApprovalService {
     }
     try {
       if (value.action === "pi_feishu_appr_list") {
+        // 与 /approvals 命令同一道门：待办列表是个人数据，卡片被转发到群里后
+        // 点「刷新列表」也不能把列表服出来（fail-closed：会话类型确认不了也拒绝）。
+        const chatKind = await this.listChatKind(action.chatId);
+        if (chatKind !== "p2p") {
+          return toast(
+            "error",
+            chatKind === "group"
+              ? "待办列表是个人数据，仅支持在与机器人的私聊中使用：请在私聊里发 /approvals。"
+              : "无法确认当前会话类型，已拒绝展示待办列表（仅支持私聊）。",
+          );
+        }
         return await this.pendingListCard(action.operatorOpenId);
       }
       if (value.action === "pi_feishu_appr_subscribe") {
@@ -231,6 +242,27 @@ export class FeishuApprovalService {
       debugLog("feishu.approval.action_failed", { action: value.action, error: info.msg });
       if (!("code" in value)) return buildApprovalListCard({ tasks: [], note: `❌ 查询失败：${info.msg}` });
       return await this.refreshCard(value.code, `❌ 操作失败：${info.msg}`).catch(() => undefined);
+    }
+  }
+
+  /**
+   * 「刷新列表」按钮所在会话的类型（im/v1/chats/:chat_id 的 chat_mode）。
+   * 拿不到 chatId / 接口失败 / 业务码非 0 → unknown（调用方按非私聊拒绝，fail-closed）。
+   */
+  private async listChatKind(chatId?: string): Promise<"p2p" | "group" | "unknown"> {
+    const id = String(chatId ?? "").trim();
+    const api = this.api();
+    if (!id || !api) return "unknown";
+    try {
+      const res = await api.request({
+        url: `/open-apis/im/v1/chats/${encodeURIComponent(id)}`,
+        method: "GET",
+      });
+      if (typeof res?.code === "number" && res.code !== 0) return "unknown";
+      return res?.data?.chat_mode === "p2p" ? "p2p" : "group";
+    } catch (error) {
+      debugLog("feishu.approval.list_chat_info_failed", { chatId: id, error: String(error) });
+      return "unknown";
     }
   }
 
@@ -433,13 +465,22 @@ export class FeishuApprovalService {
     });
   }
 
-  /** 待办审批列表卡（/approvals 命令与列表按钮共用）；缺权限时同样发授权卡 */
+  /**
+   * 待办审批列表卡（/approvals 命令与列表按钮共用）；缺权限时同样发授权卡。
+   * 只列配置的进化审批定义（learnApproval.approvalCode）下的待办：
+   * 列表按钮的同意/拒绝固定用该 approval_code，别的定义的实例列出来也点不动。
+   * 未配置 approvalCode 时发配置引导卡（与 handleAction 口径一致）。
+   */
   async pendingListCard(openId: string): Promise<object> {
     const api = this.api();
     if (!api) return buildApprovalListCard({ tasks: [], note: "飞书连接未启动，无法查询。" });
+    const approvalCode = this.approvalCode();
+    if (!approvalCode) {
+      return buildApprovalSetupCard({ reason: "未配置 learnApproval.approvalCode，无法确定进化审批定义。", configPath: this.deps.configPath });
+    }
     try {
-      const tasks = await listPendingTasks(api, openId);
-      return buildApprovalListCard({ tasks });
+      const tasks = await listPendingTasks(api, openId, approvalCode);
+      return buildApprovalListCard({ tasks, note: "仅列出当前配置的进化审批定义下的待办。" });
     } catch (error) {
       const info = error instanceof ApprovalApiError ? { code: error.code, msg: error.message } : extractApprovalError(error);
       const kind = classifyApprovalFailure(info);

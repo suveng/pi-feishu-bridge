@@ -231,15 +231,25 @@ export type PendingApprovalTask = {
   initiatorNames?: string[];
 };
 
-/** 查询某用户的待办审批（tasks/query topic=1，tenant token + user_id 参数） */
-export async function listPendingTasks(api: LearnApprovalApi, userOpenId: string): Promise<PendingApprovalTask[]> {
+/**
+ * 查询某用户的待办审批（tasks/query topic=1，tenant token + user_id 参数）。
+ *
+ * definitionCode：只保留该审批定义下的任务。列表卡的同意/拒绝按钮走
+ * tasks/approve|reject，approval_code 固定用配置里的进化审批定义——别的定义的实例
+ * 列出来也点不动（飞书会拒绝），所以列表必须按同一口径过滤。
+ * fail-closed：传了 definitionCode 时，响应里缺 definition_code 的任务一律丢弃（不猜归属）。
+ * 不传则不过滤（兼容纯查询场景）。
+ */
+export async function listPendingTasks(api: LearnApprovalApi, userOpenId: string, definitionCode?: string): Promise<PendingApprovalTask[]> {
   const data = await call(api, "查询待办审批失败", {
     url: "/open-apis/approval/v4/tasks/query",
     method: "GET",
     params: { user_id: userOpenId, topic: "1", user_id_type: "open_id", page_size: 50 },
   });
   const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+  const filterCode = String(definitionCode ?? "").trim();
   return tasks
+    .filter((t: any) => !filterCode || String(t?.definition_code ?? "").trim() === filterCode)
     .map((t: any): PendingApprovalTask => ({
       taskId: String(t?.task_id ?? ""),
       instanceCode: String(t?.process_id ?? ""),
