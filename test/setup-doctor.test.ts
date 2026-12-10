@@ -38,7 +38,10 @@ type Route = (args: { url: string; method: string; params?: any; data?: any }) =
 
 /** 全部探针默认通过的假 API 路由 */
 const healthyRoute: Route = (args) => {
-  if (args.url === "/open-apis/bot/v3/info") return { code: 0, data: { bot: { app_name: "测试机器人" } } };
+  if (args.url === "/open-apis/bot/v3/info") {
+    // 官方真实响应形状：bot 在顶层，不在 data 下（bot-v3/info 文档 + SDK fetchBotIdentity 均确认）
+    return { code: 0, msg: "ok", bot: { activate_status: 2, app_name: "测试机器人", open_id: "ou_bot" } };
+  }
   if (args.url === "/open-apis/application/v6/scopes") {
     return {
       code: 0,
@@ -140,6 +143,46 @@ test("TC-SETUP-03 scopes 授予状态：groupPolicy=open 缺 im:message.group_ms
   const fix = scopes.fixes.find((f: any) => f.kind === "scope" && f.scopes.includes("im:message.group_msg"));
   assert.ok(fix, "open 群策略必须核对 im:message.group_msg");
   assert.match(fix.detail, /发布应用版本/);
+});
+
+test("TC-SETUP-04 bot/v3/info 真实响应：bot 在顶层 → 机器人名必须显示（L1 必红自检）", async () => {
+  // 官方响应体示例：{ code, msg, bot: { activate_status, app_name, open_id, ... } }，无 data 包裹
+  const route: Route = (args) => {
+    if (args.url === "/open-apis/bot/v3/info") {
+      return { code: 0, msg: "ok", bot: { activate_status: 2, app_name: "顶层机器人", open_id: "ou_bot" } };
+    }
+    return healthyRoute(args);
+  };
+  const { service } = makeService(route);
+  const report = await service.runDoctor();
+  const api = checkOf(report, "api");
+  assert.equal(api.status, "ok");
+  assert.match(api.detail, /顶层机器人/, "bot 在顶层时必须读出机器人名，不能恒回落匿名文案");
+  assert.match(cardText(buildSetupDoctorCard(report)), /顶层机器人/);
+  // healthyRoute 的 fixture 也是真实形状：同样要显示名字（旧 fixture 把 bot 嵌在 data 下掩盖了偏差）
+  const healthy = await makeService(healthyRoute).service.runDoctor();
+  assert.match(checkOf(healthy, "api").detail, /测试机器人/);
+});
+
+test("TC-SETUP-05 缺权限但抠不出 scope 名且无兜底权限 → 通用去授权指引，绝不渲染空列表（L2）", async () => {
+  // api 探针的 fallbackScopes=[]：错误命中 permission 正则但无具体 scope 名
+  const route: Route = (args) => {
+    if (args.url === "/open-apis/bot/v3/info") return { code: 99991672, msg: "permission denied" };
+    return healthyRoute(args);
+  };
+  const { service } = makeService(route);
+  const report = await service.runDoctor();
+  const api = checkOf(report, "api");
+  assert.equal(api.status, "fail");
+  const fix = api.fixes.find((f: any) => f.kind === "scope");
+  assert.ok(fix, "缺权限仍要发去授权修复，不静默");
+  assert.deepEqual(fix.scopes, [], "本用例前提：确实抠不出任何 scope 名");
+  assert.match(fix.detail, /权限管理/, "空 scope 列表必须回落通用核对指引");
+  assert.equal(fix.consoleUrl, "https://open.feishu.cn/app/cli_x/permission");
+  const text = cardText(buildSetupDoctorCard(report));
+  assert.match(text, /去授权/);
+  assert.match(text, /错误未点名具体权限/);
+  assert.doesNotMatch(text, /需要开通\*\*：\\n/, "绝不能渲染空的「需要开通：」列表");
 });
 
 /* ---------------- 卡片按钮私聊门（必红自检对象，fail-closed） ---------------- */

@@ -51,10 +51,11 @@ function fixElements(check: SetupCheck): any[] {
         content: `↳ **配置键**：\`${fix.key}\`\n示例：\`${fix.example}\`\n${fix.detail}`,
       });
     } else if (fix.kind === "scope") {
-      elements.push({
-        tag: "markdown",
-        content: `↳ **需要开通**：${fix.scopes.map((s) => `\`${s}\``).join("、")}\n${fix.detail}`,
-      });
+      // scope 名抠不出来时回落通用指引，绝不渲染空的「需要开通：」列表
+      const scopeLine = fix.scopes.length
+        ? `↳ **需要开通**：${fix.scopes.map((s) => `\`${s}\``).join("、")}`
+        : "↳ **需要开通**：错误未点名具体权限，请到开发者后台「权限管理」页按接口文档核对开通";
+      elements.push({ tag: "markdown", content: `${scopeLine}\n${fix.detail}` });
       elements.push({ tag: "action", actions: [linkButton("去授权", fix.consoleUrl)] });
     } else if (fix.kind === "auto") {
       elements.push({ tag: "markdown", content: `↳ ${fix.detail}` });
