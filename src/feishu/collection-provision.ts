@@ -91,15 +91,29 @@ export async function applyCollectionAssignment(input: {
         ok: false,
         lines: [`任务集「${plan.collection}」已关闭，不能再收任务；新建一个任务集再归集。`],
       };
-    case "noop":
-      return {
-        ok: true,
-        lines: [
-          plan.collection
-            ? `= ${id} 已在任务集「${plan.collection}」，无需重复归集。`
-            : `= ${id} 本来就未归集，无需操作。`,
-        ],
-      };
+    case "noop": {
+      // 已经就在目标集里：任务归属不动，但群若还没建就补建（2026-12-10 黄智样：「没群要建群」）。
+      // ensureCollectionGroup 自带幂等（manifest 有 group_chat_id 直接返回不建），所以重复点不会建第二个群。
+      const lines = [
+        plan.collection
+          ? `= ${id} 已在任务集「${plan.collection}」，无需重复归集。`
+          : `= ${id} 本来就未归集，无需操作。`,
+      ];
+      if (plan.collection) {
+        const grouped = await ensureCollectionGroup({
+          transport,
+          cwd,
+          id,
+          collection: plan.collection,
+          stage,
+          operatorOpenId: input.operatorOpenId,
+          includeEveryone: input.includeEveryone,
+        });
+        if (grouped.line) lines.push(grouped.line);
+        debugLog("feishu.collection.group_backfilled", { id, collection: plan.collection, created: grouped.created });
+      }
+      return { ok: true, lines };
+    }
     case "leave": {
       writeFields(dir, { collection: "", version: "" }, now);
       lines.push(`已把 ${id} 从任务集「${plan.from}」移出，现在是未归集；群保留作历史记录。`);

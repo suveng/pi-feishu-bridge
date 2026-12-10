@@ -136,6 +136,8 @@ function normalizeCardAction(data: any): FeishuCardAction {
     operatorOpenId,
     token: typeof data?.token === "string" ? data.token : undefined,
     value: data?.action?.value,
+    // 表单提交时 value 可能整块丢失，name 是回认表单类型的第二道依据
+    name: typeof data?.action?.name === "string" ? data.action.name : undefined,
     formValue: data?.action?.form_value,
   };
 }

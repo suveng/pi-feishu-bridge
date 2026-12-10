@@ -74,7 +74,7 @@ export function createCardActionHandler(
     // 参数表单卡片：命令缺参数时单独发的那张，或面板里的表单子视图（value.panel === true）。
     // 处理逻辑抽到 pool-arg-form-submit.ts（本文件已到 500 行硬上限，加功能前必须先拆）：
     // 两条路径共用同一套「表单值 → 等价命令文本」还原逻辑，区别只在结果去哪。
-    const argFormValue = readArgFormActionValue(action.value);
+    const argFormValue = readArgFormActionValue(action.value, action.name);
     if (argFormValue && isArgFormKind(argFormValue.form) && transport) {
       return submitArgForm({ action, transport, formKind: argFormValue.form, argFormValue });
     }

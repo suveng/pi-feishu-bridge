@@ -110,9 +110,16 @@ test("TC-POOL-136 已关闭的集：拒绝且不写任何字段、不建群", as
   assert.equal(chatCreates(calls).length, 0);
 });
 
-test("TC-POOL-137 已在同集：不写字段、不建群、回复无需重复", async () => {
+test("TC-POOL-137 已在同集且有群：不写字段、不建群、回复无需重复", async () => {
   const { root, pool } = makeWorkspace();
-  addTask(pool, "开发中", { id: "R-20261209-c", name: "丙", stage: "开发中", collection: "性能优化", version: "" });
+  addTask(pool, "开发中", {
+    id: "R-20261209-c",
+    name: "丙",
+    stage: "开发中",
+    collection: "性能优化",
+    version: "",
+    group_chat_id: "oc_existing_group",
+  });
   const calls: Call[] = [];
   const result = await applyCollectionAssignment({
     transport: makeTransport(calls),
@@ -122,7 +129,36 @@ test("TC-POOL-137 已在同集：不写字段、不建群、回复无需重复",
   });
   assert.equal(result.ok, true);
   assert.ok(result.lines.join("").includes("无需重复"), result.lines.join("|"));
-  assert.equal(chatCreates(calls).length, 0);
+  assert.equal(chatCreates(calls).length, 0, "已有群不能再建第二个");
+});
+
+test("TC-POOL-177 已在同集但没群：补建一次群并写回 group_chat_id（没群要建群）", async () => {
+  const { root, pool } = makeWorkspace();
+  addTask(pool, "开发中", { id: "R-20261209-g", name: "庚", stage: "开发中", collection: "性能优化", version: "" });
+  const calls: Call[] = [];
+  const result = await applyCollectionAssignment({
+    transport: makeTransport(calls),
+    cwd: root,
+    taskRef: "R-20261209-g",
+    collection: "性能优化",
+  });
+  assert.equal(result.ok, true, result.lines.join("\n"));
+  assert.ok(result.lines.join("").includes("无需重复"), "归属没变，仍要说明不重复归集");
+  assert.equal(chatCreates(calls).length, 1, "没群就要把群建出来（2026-12-10 黄智样要求）");
+  const manifest = readManifest(join(pool, "开发中", "R-20261209-g"));
+  assert.equal(manifest.group_chat_id, "oc_new_group");
+  assert.equal(manifest.collection, "性能优化", "补建群不改归属");
+
+  // 再点一次：群已存在，幂等不再建
+  const second: Call[] = [];
+  const again = await applyCollectionAssignment({
+    transport: makeTransport(second),
+    cwd: root,
+    taskRef: "R-20261209-g",
+    collection: "性能优化",
+  });
+  assert.equal(again.ok, true);
+  assert.equal(chatCreates(second).length, 0, "重复点击不能建第二个群");
 });
 
 test("TC-POOL-138 换集：只改归属，阶段与目录不变，不再建第二个群", async () => {

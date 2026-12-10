@@ -391,6 +391,7 @@ export class FeishuTransport {
       chatId,
       hasToken: Boolean(data?.token),
       value: data?.action?.value,
+      name: data?.action?.name,
       hasFormValue: Boolean(data?.action?.form_value),
     });
     const result = await this.handleCardActionAction({
@@ -399,6 +400,7 @@ export class FeishuTransport {
       operatorOpenId,
       token: typeof data?.token === "string" ? data.token : undefined,
       value: data?.action?.value,
+      name: typeof data?.action?.name === "string" ? data.action.name : undefined,
       formValue: data?.action?.form_value,
     }, "ws");
     // The WSClient sends the return value back to the Feishu platform as

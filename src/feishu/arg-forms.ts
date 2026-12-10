@@ -284,20 +284,30 @@ export function buildArgFormElements(
 
   // 提交按钮必须直接放在 form 容器内：飞书会校验「form 里至少一个 form_submit 按钮」，
   // 放到 form 外面直接 400（code 230099 / ErrCode 300123：there is no submit button in the form container）
+  // 提交按钮的回传值：面板（2.0 卡）必须写在 behaviors 里，顶层 value 会被飞书整块丢弃 ——
+  // 2026-12-10 实测：任务池「移入任务集」提交后回调 action.value 为空，
+  // readArgFormActionValue 认不出是哪个表单，整次提交被静默丢弃（用户看到「没反应」）。
+  // 1.0 独立卡反过来只认 action_type + 顶层 value，behaviors 在 1.0 不生效，所以两套写法要分叉。
+  const submitValue = {
+    op: "arg-form",
+    form: kind,
+    ...(options.panel ? { panel: true } : {}),
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+  };
   elements.push({
     tag: "button",
-    name: "arg_form_submit",
+    // panel 模式把表单类型编进 name：万一某些客户端仍丢 behaviors，回调还能按 name 认回是哪个表单
+    // （pool-arg-form-submit.ts 的 readArgFormActionValue 是第二道防线）。
+    // 1.0 独立卡保持原名，避免两条路径互相误判。
+    name: options.panel ? `arg_form_submit_panel_${kind}` : "arg_form_submit",
     text: { tag: "plain_text", content: "执行" },
     type: "primary",
     action_type: "form_submit",
     // 2.0 卡片的表单按钮要写 form_action_type；1.0 老卡多写这个属性不报错
     form_action_type: "submit",
-    value: {
-      op: "arg-form",
-      form: kind,
-      ...(options.panel ? { panel: true } : {}),
-      ...(options.cwd ? { cwd: options.cwd } : {}),
-    },
+    ...(options.panel
+      ? { behaviors: [{ type: "callback", value: submitValue }] }
+      : { value: submitValue }),
   });
 
   return { title: meta.title, hint: `${meta.hint}${truncated}`, elements };

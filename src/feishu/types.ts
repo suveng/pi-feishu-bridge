@@ -171,6 +171,11 @@ export type FeishuCardAction = {
   token?: string;
   value: unknown;
   /**
+   * 被点击组件的 name（2.0 卡片按钮上我们写的 arg_form_submit_panel_<kind> 就靠它兜底）。
+   * 表单提交时 action.value 可能整块丢失，name 是唯一不丢的标识。
+   */
+  name?: string;
+  /**
    * 表单容器（form）提交时才有：key 为表单内组件 name，value 为用户提交的值。
    * 普通按钮点击时为 undefined。飞书表单提交的事件 tag 依然是 button，
    * 只是多了这个字段，所以不能靠 tag 区分。

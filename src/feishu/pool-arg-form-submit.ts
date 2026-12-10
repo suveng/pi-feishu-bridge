@@ -10,7 +10,7 @@
  */
 import { debugLog } from "./debug.ts";
 import { loadConfig } from "./config.ts";
-import { buildArgFormCommand, type ArgFormKind } from "./arg-forms.ts";
+import { buildArgFormCommand, isArgFormKind, type ArgFormKind } from "./arg-forms.ts";
 import { renderPoolPanel } from "./pool-panel-actions.ts";
 import { pageOfForm } from "./pool-panel-types.ts";
 import { collectionMembers, parsePoolCommand, poolRootOf, runPoolCommand } from "./requirement-pool.ts";
@@ -25,7 +25,7 @@ import { resolveUserName } from "./user-name.ts";
 import type { FeishuTransport } from "./transport.ts";
 import type { FeishuCardAction } from "./types.ts";
 
-/** 表单回调值（arg-forms 写在按钮 value 上，卡片自带 cwd 与 panel 标记） */
+/** 表单回调值（arg-forms 写在按钮 behaviors[].value（面板 2.0 卡）或顶层 value（1.0 独立卡）上） */
 export type ArgFormActionValue = {
   op?: string;
   form?: string;
@@ -36,10 +36,23 @@ export type ArgFormActionValue = {
 /** 取出并校验「这是参数表单提交」的回调值；不是就返回 undefined */
 export function readArgFormActionValue(
   value: unknown,
+  /** 被点按钮的 name：2.0 面板卡若把 behaviors 的回传值也丢掉，靠它认回表单类型 */
+  buttonName?: string,
 ): (ArgFormActionValue & { form: string }) | undefined {
   const argFormValue = value as ArgFormActionValue | undefined;
-  if (argFormValue?.op !== "arg-form" || typeof argFormValue.form !== "string") return undefined;
-  return argFormValue as ArgFormActionValue & { form: string };
+  if (argFormValue?.op === "arg-form" && typeof argFormValue.form === "string") {
+    return argFormValue as ArgFormActionValue & { form: string };
+  }
+  // 第二道防线（2026-12-10）：2.0 面板卡表单提交曾经因为顶层 value 被飞书整块丢弃，
+  // 整次提交静默消失。arg-forms 现在把表单类型编进按钮 name（arg_form_submit_panel_<kind>），
+  // value 缺失时按 name 认回，仍按面板模式处理（cwd 留给 submitArgForm 回退 daemon 工作区）。
+  if (typeof buttonName === "string") {
+    const hit = /^arg_form_submit_panel_(.+)$/.exec(buttonName);
+    if (hit && isArgFormKind(hit[1])) {
+      return { op: "arg-form", form: hit[1], panel: true } as ArgFormActionValue & { form: string };
+    }
+  }
+  return undefined;
 }
 
 /**

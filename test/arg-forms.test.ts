@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildArgFormCard, buildArgFormCommand, isArgFormKind, MAX_FORM_TASKS } from "../src/feishu/arg-forms.ts";
 import { parsePoolCommand } from "../src/feishu/requirement-pool.ts";
+import { readArgFormActionValue } from "../src/feishu/pool-arg-form-submit.ts";
 
 const planning = [1, 2, 3].map((index) => ({
   id: `R-20261201-任务${index}`,
@@ -149,4 +150,56 @@ test("TC-POOL-174 行内「移入任务集」打开表单：预选该任务，�
   const blankSelects = (blankForm.elements as any[]).filter((el: any) => el.tag === "select_static");
   assert.equal(blankSelects[0].initial_option, "R-20261201-任务2");
   assert.equal(blankSelects[1].initial_option, undefined, "未归集的任务不该被预选到任何集");
+});
+
+test("TC-POOL-175 面板（2.0 卡）内表单提交：回传值写在 behaviors 里，name 带表单类型", () => {
+  const panel = buildArgFormCard("task-move", data, { panel: true, cwd: "/tmp/ws" });
+  assert.ok(panel);
+  const panelForm = (panel as any).elements.find((el: any) => el.tag === "form");
+  assert.ok(panelForm, "面板表单要有 form 容器");
+  const button = (panelForm.elements as any[]).find((el: any) => el.tag === "button");
+  assert.ok(button, "面板表单要有提交按钮");
+  // 2026-12-10 根因：2.0 卡的按钮把回传值放在顶层 value 会被飞书整块丢弃，
+  // 回调 action.value 为空 → 认不出是哪个表单 → 用户点「执行」毫无反应。
+  assert.equal(button.value, undefined, "面板模式不能再写顶层 value（2.0 卡会丢弃）");
+  assert.deepEqual(button.behaviors, [
+    { type: "callback", value: { op: "arg-form", form: "task-move", panel: true, cwd: "/tmp/ws" } },
+  ]);
+  assert.equal(button.name, "arg_form_submit_panel_task-move", "name 要带表单类型，供回调兜底认回");
+  assert.equal(button.action_type, "form_submit");
+  assert.equal(button.form_action_type, "submit");
+
+  // 1.0 独立卡反过来：behaviors 不生效，必须写 action_type + 顶层 value
+  const standalone = buildArgFormCard("task-move", data, { cwd: "/tmp/ws" });
+  assert.ok(standalone);
+  const plainForm = (standalone as any).elements.find((el: any) => el.tag === "form");
+  assert.ok(plainForm, "独立卡也有 form 容器");
+  const plainButton = (plainForm.elements as any[]).find((el: any) => el.tag === "button");
+  assert.equal(plainButton.behaviors, undefined, "1.0 卡不能只写 behaviors");
+  assert.deepEqual(plainButton.value, { op: "arg-form", form: "task-move", cwd: "/tmp/ws" });
+  assert.equal(plainButton.name, "arg_form_submit");
+});
+
+test("TC-POOL-176 表单回调 value 丢失时按按钮 name 认回表单类型（第二道防线）", () => {
+  // 正常路径：value 里有 op/form，原样返回
+  assert.deepEqual(readArgFormActionValue({ op: "arg-form", form: "task-move", panel: true }), {
+    op: "arg-form",
+    form: "task-move",
+    panel: true,
+  });
+  // value 整块丢失（2.0 卡片曾经的表现）：靠 name 兜底，仍按面板模式处理
+  assert.deepEqual(readArgFormActionValue(undefined, "arg_form_submit_panel_task-move"), {
+    op: "arg-form",
+    form: "task-move",
+    panel: true,
+  });
+  assert.deepEqual(readArgFormActionValue({}, "arg_form_submit_panel_collection-new"), {
+    op: "arg-form",
+    form: "collection-new",
+    panel: true,
+  });
+  // 认不出的一律不认，别把别的按钮当表单提交
+  assert.equal(readArgFormActionValue(undefined, "arg_form_submit"), undefined);
+  assert.equal(readArgFormActionValue(undefined, "pool_page_tasks"), undefined);
+  assert.equal(readArgFormActionValue(undefined, "arg_form_submit_panel_不存在"), undefined);
 });
