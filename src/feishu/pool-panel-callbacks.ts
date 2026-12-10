@@ -16,7 +16,6 @@ import { handlePoolPanelAction, renderCollectionsPage, renderPoolPanel, renderTa
 import { collectionMembers, createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { applyCollectionAssignment, applyCollectionDelete } from "./collection-provision.ts";
 import { handleCollectionSetCard, handleDraftAddCard, handleNlNewCard } from "./pool-intent-actions.ts";
-import { isVersionCollection } from "./collection-version.ts";
 import { provisionGroupsFor } from "./provision-groups.ts";
 import { isVersionClosed, matchExistingVersion } from "./versions.ts";
 import { syncFeedbackToPool } from "./feedback-intake.ts";
@@ -310,9 +309,10 @@ export async function handlePoolCardCallback(input: {
         panelAction.op === "form" && panelAction.kind === "stage-owners" && transport
           ? await resolveMemberDirectory(transport)
           : undefined;
-      // 面板「新建任务」填了版本号形态的任务集：建任务要顺手推进 + 建群，
-      // 而 handlePoolPanelAction 拿不到 transport，所以这两条在回调层做完再刷卡片。
-      if (transport && panelAction.op === "new" && isVersionCollection(panelAction.collection)) {
+      // 面板「新建任务」带了任务集（普通集或版本号形态的都算）：建任务后立刻归集，归集内部会建群
+      // （2026-12-10 黄智样口径：选了集就要有群）。归集只写 collection、不改阶段，
+      // 所以普通集不会被顺带推进。handlePoolPanelAction 拿不到 transport，建群只能在这一层做。
+      if (transport && panelAction.op === "new" && panelAction.collection.trim()) {
         const panelCwd = process.cwd();
         const created = createPlannedTask(root, {
           desc: panelAction.desc,
@@ -336,7 +336,7 @@ export async function handlePoolCardCallback(input: {
           collection: panelAction.collection,
           operatorOpenId: action.operatorOpenId,
         });
-        debugLog("feishu.pool.panel_new_version_set", { id: created.id, collection: panelAction.collection, ok: assigned.ok });
+        debugLog("feishu.pool.panel_new_collection", { id: created.id, collection: panelAction.collection, ok: assigned.ok });
         return renderPoolPanel(root, {
           page: "tasks",
           cwd: panelCwd,

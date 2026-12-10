@@ -6,10 +6,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chdir } from "node:process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handlePoolCardCallback, poolPushSubmission } from "../src/feishu/pool-panel-callbacks.ts";
+import type { FeishuTransport } from "../src/feishu/transport.ts";
 import { handlePoolPanelAction } from "../src/feishu/pool-panel-actions.ts";
 
 const roots: string[] = [];
@@ -97,6 +98,86 @@ test("TC-POOL-123 未实现的面板操作：刷出说明，不能返回 undefin
   assert.ok(card, "未实现的操作也要回一张卡");
   const text = JSON.stringify(card.body);
   assert.ok(text.includes("暂时没有可执行的内容"), `要说明没执行，实际：${text.slice(0, 200)}`);
+});
+
+type ChatCall = { url: string; method: string };
+
+/** 记下建群请求的假 transport（建群是 POST /open-apis/im/v1/chats） */
+function makeGroupTransport(calls: ChatCall[]): FeishuTransport {
+  return {
+    requestApi: async (input: any) => {
+      calls.push({ url: String(input.url), method: String(input.method) });
+      return { code: 0, msg: "success", data: { chat_id: "oc_new_group" } };
+    },
+    uploadImageResource: async () => "img_key",
+    sendText: async () => ({ ok: true }),
+    replyText: async () => ({ ok: true }),
+    createCard: async () => true,
+  } as unknown as FeishuTransport;
+}
+
+function chatCreates(calls: ChatCall[]): ChatCall[] {
+  return calls.filter((call) => call.url.endsWith("/open-apis/im/v1/chats") && call.method === "POST");
+}
+
+/** 读需求池里唯一那条规划中任务的 manifest */
+function readOnlyManifest(root: string): Record<string, unknown> {
+  const dir = join(root, "知识库", "需求池", "规划中");
+  const ids = readdirSync(dir);
+  assert.equal(ids.length, 1, `规划中应该只有一条任务，实际：${ids.join(",")}`);
+  return JSON.parse(readFileSync(join(dir, ids[0], "manifest.json"), "utf8")) as Record<string, unknown>;
+}
+
+test("TC-POOL-178 面板新建任务选了普通任务集：建任务即归集并建群（选任何集都建群）", async () => {
+  const root = tempRoot();
+  const prev = process.cwd();
+  chdir(root);
+  try {
+    const calls: ChatCall[] = [];
+    const card = (await handlePoolCardCallback({
+      action: {
+        messageId: "om_x",
+        chatId: "oc_x",
+        operatorOpenId: "ou_x",
+        value: { op: "new" },
+        formValue: { desc: "普通集建群验证", pool: "临时池", collection: "线上问题" },
+      } as any,
+      transport: makeGroupTransport(calls),
+    })) as any;
+    assert.ok(card, "建任务后必须刷回面板");
+    const manifest = readOnlyManifest(root);
+    assert.equal(manifest.collection, "线上问题", "任务要归到选中的集");
+    assert.equal(manifest.stage, "规划中", "归集不改阶段");
+    assert.equal(chatCreates(calls).length, 1, "选了集就要建群（不限版本号形态）");
+    assert.equal(manifest.group_chat_id, "oc_new_group");
+  } finally {
+    chdir(prev);
+  }
+});
+
+test("TC-POOL-179 面板新建任务不选集：只建任务，不建群", async () => {
+  const root = tempRoot();
+  const prev = process.cwd();
+  chdir(root);
+  try {
+    const calls: ChatCall[] = [];
+    const card = (await handlePoolCardCallback({
+      action: {
+        messageId: "om_x",
+        chatId: "oc_x",
+        operatorOpenId: "ou_x",
+        value: { op: "new" },
+        formValue: { desc: "不选集不建群", pool: "临时池", collection: "" },
+      } as any,
+      transport: makeGroupTransport(calls),
+    })) as any;
+    assert.ok(card);
+    const manifest = readOnlyManifest(root);
+    assert.equal(manifest.collection, "");
+    assert.equal(chatCreates(calls).length, 0, "没选集不该建群");
+  } finally {
+    chdir(prev);
+  }
 });
 
 test.after(() => {
