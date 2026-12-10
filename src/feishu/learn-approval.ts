@@ -48,6 +48,8 @@ export type LearnApprovalSubmitResult = {
   instanceCode?: string;
   /** ok=false 时的原因（拿不到发起人 / 定义缺控件 / 接口失败） */
   detail?: string;
+  /** ok=false 时的飞书业务错误码（供上层区分「缺权限」与「缺配置」，发不同的引导卡） */
+  code?: number;
 };
 
 /** 只用到 request 方法，便于单测注入 fake */
@@ -211,7 +213,7 @@ export class LearnApprovalClient {
     try {
       widget = await this.resolveWidget();
     } catch (error) {
-      return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+      return { ok: false, detail: businessErrorMessage(error), code: businessErrorCode(error) };
     }
     let created: any;
     try {
@@ -227,13 +229,17 @@ export class LearnApprovalClient {
         },
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = businessErrorMessage(error);
       this.log("feishu.learn_approval.create_failed", { applicant, error: message });
-      return { ok: false, detail: `创建审批实例失败：${message}` };
+      return { ok: false, detail: `创建审批实例失败：${message}`, code: businessErrorCode(error) };
     }
     const instanceCode = String(created?.data?.instance_code ?? created?.instance_code ?? "").trim();
     if (!instanceCode) {
-      return { ok: false, detail: `创建审批实例失败：${summarize(created)}` };
+      return {
+        ok: false,
+        detail: `创建审批实例失败：${summarize(created)}`,
+        code: typeof created?.code === "number" ? created.code : undefined,
+      };
     }
     this.log("feishu.learn_approval.created", { instanceCode, applicant });
     return { ok: true, instanceCode };
@@ -318,4 +324,19 @@ function summarize(res: any): string {
   } catch {
     return String(res);
   }
+}
+
+/** 从抛出的错误里抠飞书业务错误码（axios 4xx 的 body 在 error.response.data） */
+function businessErrorCode(error: unknown): number | undefined {
+  const resp = (error as any)?.response?.data;
+  if (typeof resp?.code === "number") return resp.code;
+  const code = (error as any)?.code;
+  return typeof code === "number" ? code : undefined;
+}
+
+/** 错误文案优先用飞书业务 msg（axios 默认 message 只有 HTTP 状态码，没法排查） */
+function businessErrorMessage(error: unknown): string {
+  const resp = (error as any)?.response?.data;
+  if (resp?.msg) return String(resp.msg);
+  return error instanceof Error ? error.message : String(error);
 }

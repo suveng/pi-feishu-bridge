@@ -40,6 +40,7 @@ import {
 import { ReplyCard, resolveCardTarget } from "./reply-card.ts";
 import type { FeishuBridgeStore } from "./bridge-store.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
+import type { FeishuApprovalService } from "./approval-service.ts";
 import type { FeishuTransport } from "./transport.ts";
 import { formatWsConnectionStatus } from "./ws-status.ts";
 import type { FeishuMessage } from "./types.ts";
@@ -55,6 +56,8 @@ export type FeishuMessageHandlerHooks = {
   restart?: (request: RestartRequest) => Promise<{ ok: boolean; error?: string }>;
   /** 定时任务服务：/sched 命令交给它处理（卡片面板、新建、一句话建任务） */
   schedule?: FeishuScheduleService;
+  /** 审批闭环服务：/approvals 命令查「待我审批」（卡片里直接同意/拒绝） */
+  approvals?: FeishuApprovalService;
 };
 
 export class FeishuMessageHandler {
@@ -481,6 +484,21 @@ export class FeishuMessageHandler {
         return true;
       }
       await schedule.handleCommand(msg, command.args);
+      return true;
+    }
+
+    if (command.name === "approvals") {
+      const approvals = this.hooks.approvals;
+      if (!approvals) {
+        await transport.replyText(msg.messageId, "审批闭环未启用（当前运行方式没有挂载审批服务）。");
+        return true;
+      }
+      // 待办列表是个人数据：群聊里发会暴露给全群，只在私聊可用
+      if (msg.chatType !== "p2p") {
+        await transport.replyText(msg.messageId, "/approvals 仅支持在与机器人的私聊中使用（待办列表是个人数据）。");
+        return true;
+      }
+      await transport.replyCard(msg.messageId, await approvals.pendingListCard(msg.senderOpenId));
       return true;
     }
 
