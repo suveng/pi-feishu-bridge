@@ -1,5 +1,5 @@
 import type { FeishuCardAction, FeishuConfig, FeishuMessage } from "./types.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, DEFAULT_WS_HANDSHAKE_TIMEOUT_MS, DEFAULT_WS_PING_TIMEOUT_SEC } from "./config.ts";
 import { debugLog } from "./debug.ts";
 import {
   extractPlainTextForTrigger,
@@ -16,6 +16,7 @@ import { syncGroupStageAvatars } from "./group-stage.ts";
 import { syncStageAnnouncements } from "./stage-announcement.ts";
 import { pruneExpiredDraft } from "./pool-draft.ts";
 import { autoSyncSlashCommands } from "./slash-commands.ts";
+import type { WsConnectionStatus } from "./ws-status.ts";
 
 const TEXT_CHUNK_MAX_BYTES = 120 * 1024;
 
@@ -31,6 +32,8 @@ export class FeishuTransport {
   private wsClient: any;
   private cardActionWebhook: FeishuCardActionWebhook | undefined;
   private running = false;
+  /** WS 终态失败标记（onError：重试耗尽/不可重试）。isRunning() 据此不再假装「运行中」。 */
+  private wsFailed = false;
   private botOpenId: string | undefined;
   private readonly chatModeCache = new Map<string, "p2p" | "group" | "topic">();
   /** 群头像状态同步定时器（每 5 分钟扫一遍需求池） */
@@ -157,12 +160,7 @@ export class FeishuTransport {
       });
     }
 
-    this.wsClient = new lark.WSClient({
-      appId: this.config.appId,
-      appSecret: this.config.appSecret,
-      domain,
-      loggerLevel: lark.LoggerLevel.error,
-    });
+    this.wsClient = new lark.WSClient(this.buildWsClientParams(lark, domain));
 
     this.running = true;
     try {
@@ -175,8 +173,52 @@ export class FeishuTransport {
     }
   }
 
+  /**
+   * WSClient 构造参数（含生命周期回调与超时默认值）。
+   * 单独抽出便于测试注入假 SDK 验证接线，不必真连飞书。
+   */
+  private buildWsClientParams(lark: any, domain: any) {
+    const cfg = this.effectiveConfig();
+    return {
+      appId: this.config.appId,
+      appSecret: this.config.appSecret,
+      domain,
+      loggerLevel: lark.LoggerLevel.error,
+      handshakeTimeoutMs: cfg.wsHandshakeTimeoutMs ?? DEFAULT_WS_HANDSHAKE_TIMEOUT_MS,
+      wsConfig: { pingTimeout: cfg.wsPingTimeoutSec ?? DEFAULT_WS_PING_TIMEOUT_SEC },
+      onReady: () => {
+        this.wsFailed = false;
+        debugLog("feishu.ws.ready", {});
+      },
+      onError: (error: Error) => {
+        // SDK 语义：初连失败且重试耗尽（或 autoReconnect=false）才回调，属终态失败。
+        this.wsFailed = true;
+        debugLog("feishu.ws.error", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+      onReconnecting: () => {
+        debugLog("feishu.ws.reconnecting", { status: this.getWsConnectionStatus() });
+      },
+      onReconnected: () => {
+        this.wsFailed = false;
+        debugLog("feishu.ws.reconnected", {});
+      },
+    };
+  }
+
+  /** 当前 WS 连接状态快照；未启动或 SDK 不支持时返回 undefined。 */
+  getWsConnectionStatus(): WsConnectionStatus | undefined {
+    try {
+      return this.wsClient?.getConnectionStatus?.() as WsConnectionStatus | undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async stop() {
     this.running = false;
+    this.wsFailed = false;
     if (this.groupAvatarTimer) {
       clearInterval(this.groupAvatarTimer);
       this.groupAvatarTimer = undefined;
@@ -217,7 +259,9 @@ export class FeishuTransport {
   }
 
   isRunning() {
-    return this.running;
+    // 终态失败（onError）后不再报「运行中」：调用方（状态栏/投递/定时任务）
+    // 会据此走断连分支，而不是对着死连接静默发消息。
+    return this.running && !this.wsFailed;
   }
 
   getBotOpenId() {

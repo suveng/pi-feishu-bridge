@@ -376,6 +376,17 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
       setStatusText(statusText(brand, "connected"));
       return;
     }
+    // 进程内连接优先于网关锁：WS 终态失败/重连中时，锁心跳可能还写着 connected，
+    // 用 transport 的真实状态兜底，避免状态栏谎报「已连接」。
+    const wsState = transport?.getWsConnectionStatus?.()?.state;
+    if (wsState === "failed") {
+      setStatusText(statusText(brand, "disconnected"));
+      return;
+    }
+    if (wsState === "connecting" || wsState === "reconnecting") {
+      setStatusText(statusText(brand, "connecting"));
+      return;
+    }
     const owner = currentGatewayOwner();
     if (owner?.status === "connected") {
       setStatusText(statusText(brand, "connected"));
@@ -415,6 +426,11 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     if (transport?.isRunning()) {
       updateStatus("connected");
       return "already";
+    }
+    // 终态失败后重建：先停掉旧 transport（它的头像同步定时器还活着），避免新旧两份定时器叠加。
+    if (transport) {
+      await transport.stop();
+      transport = undefined;
     }
     const cfg = config || loadConfig();
     if (!cfg) {
