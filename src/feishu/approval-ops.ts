@@ -232,7 +232,24 @@ export type PendingApprovalTask = {
 };
 
 /**
+ * tasks/query 分页参数（字段名已对照 SDK 1.74 类型与官方文档「查询用户的任务列表」）：
+ * 请求 page_size/page_token，响应 data.has_more/data.page_token（has_more=true 才返回新 token）。
+ * 上限取 10 页 × 50 条 = 500 条：/approvals 是交互式命令，顺序翻页 ≤10 次 HTTP 延迟可控；
+ * 500 条远超个人待办的正常规模。到上限**不静默截断**——truncated=true，卡片必须明示列表可能不完整。
+ */
+export const PENDING_QUERY_PAGE_SIZE = 50;
+export const PENDING_QUERY_MAX_PAGES = 10;
+
+export type PendingTaskListResult = {
+  tasks: PendingApprovalTask[];
+  /** true = 扫描到分页上限仍有更多（或 has_more=true 却拿不到新 page_token），列表可能不完整 */
+  truncated: boolean;
+};
+
+/**
  * 查询某用户的待办审批（tasks/query topic=1，tenant token + user_id 参数）。
+ * 按 page_token 顺序翻页直到 has_more=false（上限见 PENDING_QUERY_MAX_PAGES）：
+ * tasks/query 返回的是该用户**全部定义**的待办，只取第一页会让本定义的任务被别的定义挤出页而漏列。
  *
  * definitionCode：只保留该审批定义下的任务。列表卡的同意/拒绝按钮走
  * tasks/approve|reject，approval_code 固定用配置里的进化审批定义——别的定义的实例
@@ -240,15 +257,34 @@ export type PendingApprovalTask = {
  * fail-closed：传了 definitionCode 时，响应里缺 definition_code 的任务一律丢弃（不猜归属）。
  * 不传则不过滤（兼容纯查询场景）。
  */
-export async function listPendingTasks(api: LearnApprovalApi, userOpenId: string, definitionCode?: string): Promise<PendingApprovalTask[]> {
-  const data = await call(api, "查询待办审批失败", {
-    url: "/open-apis/approval/v4/tasks/query",
-    method: "GET",
-    params: { user_id: userOpenId, topic: "1", user_id_type: "open_id", page_size: 50 },
-  });
-  const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+export async function listPendingTasks(api: LearnApprovalApi, userOpenId: string, definitionCode?: string): Promise<PendingTaskListResult> {
+  const raw: any[] = [];
+  let pageToken: string | undefined;
+  let truncated = false;
+  for (let page = 0; page < PENDING_QUERY_MAX_PAGES; page++) {
+    const data = await call(api, "查询待办审批失败", {
+      url: "/open-apis/approval/v4/tasks/query",
+      method: "GET",
+      params: {
+        user_id: userOpenId,
+        topic: "1",
+        user_id_type: "open_id",
+        page_size: PENDING_QUERY_PAGE_SIZE,
+        ...(pageToken ? { page_token: pageToken } : {}),
+      },
+    });
+    if (Array.isArray(data?.tasks)) raw.push(...data.tasks);
+    if (data?.has_more !== true) break;
+    const next = String(data?.page_token ?? "").trim();
+    // has_more=true 却没有新 token（或 token 原地踏步）：翻不动了，停下并明示不完整，不静默、不死循环
+    if (!next || next === pageToken || page === PENDING_QUERY_MAX_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    pageToken = next;
+  }
   const filterCode = String(definitionCode ?? "").trim();
-  return tasks
+  const tasks = raw
     .filter((t: any) => !filterCode || String(t?.definition_code ?? "").trim() === filterCode)
     .map((t: any): PendingApprovalTask => ({
       taskId: String(t?.task_id ?? ""),
@@ -258,4 +294,5 @@ export async function listPendingTasks(api: LearnApprovalApi, userOpenId: string
       initiatorNames: Array.isArray(t?.initiator_names) ? t.initiator_names.map(String) : undefined,
     }))
     .filter((t: PendingApprovalTask) => t.instanceCode);
+  return { tasks, truncated };
 }

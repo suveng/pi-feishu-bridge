@@ -368,6 +368,57 @@ test("安全：待办列表只列配置的审批定义——别的定义/缺 def
   assert.ok(JSON.stringify(card).includes("待办审批（1）"));
 });
 
+test("分页：本定义待办在第二页 → 列表卡必须列出（必红自检对象）", async () => {
+  const f = makeFake((args) => {
+    if (args.url === "/open-apis/approval/v4/tasks/query") {
+      if (!args.params?.page_token) {
+        return {
+          code: 0,
+          data: {
+            tasks: [{ task_id: "f1", process_id: "IC_FOREIGN", title: "别的定义", definition_code: "OTHER" }],
+            has_more: true,
+            page_token: "p2",
+          },
+        };
+      }
+      return {
+        code: 0,
+        data: { tasks: [{ task_id: "t1", process_id: "IC_PAGE2", title: "第二页本定义", definition_code: "AC" }], has_more: false },
+      };
+    }
+    return { code: 0, data: {} };
+  });
+  const card: any = await f.service.pendingListCard("ou_approver");
+  const text = cardTexts(card);
+  assert.ok(text.includes("IC_PAGE2"), "第二页的本定义待办绝不能漏列");
+  assert.ok(!text.includes("IC_FOREIGN"));
+  assert.ok(!text.includes("可能不完整"), "未触顶不应出现截断提示");
+  assert.equal(f.callsTo("/tasks/query").length, 2);
+});
+
+test("分页：扫到上限仍 has_more → 卡片明示列表可能不完整（不静默截断）", async () => {
+  let n = 0;
+  const f = makeFake((args) => {
+    if (args.url === "/open-apis/approval/v4/tasks/query") {
+      n += 1;
+      return {
+        code: 0,
+        data: {
+          tasks: [{ task_id: `f${n}`, process_id: `F${n}`, title: "别的定义", definition_code: "OTHER" }],
+          has_more: true,
+          page_token: `p${n}`,
+        },
+      };
+    }
+    return { code: 0, data: {} };
+  });
+  const card: any = await f.service.pendingListCard("ou_approver");
+  const text = cardTexts(card);
+  assert.ok(text.includes("可能不完整"), "触顶必须在卡片里明示");
+  assert.ok(text.includes("500"), "提示里带上扫描上限条数");
+  assert.equal(f.callsTo("/tasks/query").length, 10, "上限 10 页");
+});
+
 test("未配置 approvalCode：待办列表发配置引导卡，不查待办", async () => {
   const f = makeFake(undefined, { approvalCode: null });
   const card: any = await f.service.pendingListCard("ou_approver");

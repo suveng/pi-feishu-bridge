@@ -34,6 +34,8 @@ import {
   isApprovalInitiator,
   listPendingTasks,
   pendingApproverOpenIds,
+  PENDING_QUERY_MAX_PAGES,
+  PENDING_QUERY_PAGE_SIZE,
   rejectTask,
   resolveApproverTask,
   subscribeApproval,
@@ -479,8 +481,12 @@ export class FeishuApprovalService {
       return buildApprovalSetupCard({ reason: "未配置 learnApproval.approvalCode，无法确定进化审批定义。", configPath: this.deps.configPath });
     }
     try {
-      const tasks = await listPendingTasks(api, openId, approvalCode);
-      return buildApprovalListCard({ tasks, note: "仅列出当前配置的进化审批定义下的待办。" });
+      const { tasks, truncated } = await listPendingTasks(api, openId, approvalCode);
+      // 分页扫到上限仍有更多 → 明示可能漏列，绝不静默截断
+      const note = truncated
+        ? `仅列出当前配置的进化审批定义下的待办。⚠️ 待办总数超过扫描上限（${PENDING_QUERY_MAX_PAGES * PENDING_QUERY_PAGE_SIZE} 条），列表可能不完整；请先处理部分待办后点「刷新列表」。`
+        : "仅列出当前配置的进化审批定义下的待办。";
+      return buildApprovalListCard({ tasks, note });
     } catch (error) {
       const info = error instanceof ApprovalApiError ? { code: error.code, msg: error.message } : extractApprovalError(error);
       const kind = classifyApprovalFailure(info);
