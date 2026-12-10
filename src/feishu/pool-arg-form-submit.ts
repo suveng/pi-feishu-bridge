@@ -17,6 +17,7 @@ import { collectionMembers, parsePoolCommand, poolRootOf, runPoolCommand } from 
 import {
   applyCollectionAssignment,
   applyCollectionDelete,
+  applyCollectionMerge,
   applyCollectionRename,
 } from "./collection-provision.ts";
 import { completeCollectionWithNotice, completeVersionWithNotice } from "./release-complete.ts";
@@ -163,7 +164,12 @@ export async function submitArgForm(input: {
   }
   // 归集 / 集改名 / 删集要建群、改群名、发群说明：runPoolCommand 是同步纯文本，这三条走异步编排层。
   // 与关版本同样「先回执再后台跑」：建群 2~5 秒，等它完成会顶到飞书回调超时。
-  if (parsed.kind === "task-move" || parsed.kind === "collection-rename" || parsed.kind === "collection-delete") {
+  if (
+    parsed.kind === "task-move" ||
+    parsed.kind === "collection-rename" ||
+    parsed.kind === "collection-delete" ||
+    parsed.kind === "collection-merge"
+  ) {
     const run = async (): Promise<string[]> => {
       const root = poolRootOf(formCwd);
       if (!root) return ["没找到需求池目录（工作区根下的 知识库/需求池）。"];
@@ -190,6 +196,15 @@ export async function submitArgForm(input: {
         });
         return renamed.lines;
       }
+      if (parsed.kind === "collection-merge") {
+        const merged = await applyCollectionMerge({
+          transport,
+          cwd: formCwd,
+          from: parsed.from,
+          to: parsed.to,
+        });
+        return merged.lines;
+      }
       const deleted = await applyCollectionDelete({
         transport,
         cwd: formCwd,
@@ -204,7 +219,9 @@ export async function submitArgForm(input: {
         ? `正在把 ${parsed.id} 归到「${parsed.collection}」`
         : parsed.kind === "collection-rename"
           ? `正在把任务集「${parsed.from}」改名为「${parsed.to}」`
-          : `正在删除任务集「${parsed.collection}」`;
+          : parsed.kind === "collection-merge"
+            ? `正在把任务集「${parsed.from}」并入「${parsed.to}」`
+            : `正在删除任务集「${parsed.collection}」`;
     const onError = (error: unknown): string[] => {
       const message = error instanceof Error ? error.message : String(error);
       debugLog("feishu.pool.arg_form_collection_failed", { form: formKind, error: message });

@@ -21,6 +21,7 @@ import {
   findCollection,
   formatCollectionList,
   readCollections,
+  removeCollectionRecord,
   writeCollectionsSafe,
 } from "./collections.ts";
 import {
@@ -105,6 +106,11 @@ export type PoolCommand =
   | { kind: "collection-rename"; from: string; to: string }
   /** `/collection-delete <集名> [--force]`：删任务集；有任务时必须 --force（任务转为未归集） */
   | { kind: "collection-delete"; collection: string; force: boolean }
+  /**
+   * `/collection-merge <源集> | <目标集>`：源集整体并入目标集（含已发生产成员），源集记录删除。
+   * 与 rename 的差别只有一条：目标已存在时 rename 拒绝、merge 允许。
+   */
+  | { kind: "collection-merge"; from: string; to: string }
   /** `/pool-add [池] [任务集]`：把会话里存下的需求草稿落库成规划中任务 */
   | { kind: "add"; pool: PoolName; collection: string }
   /** `/pool-add` 不带参数：先看草稿再选池选集（卡片） */
@@ -159,6 +165,7 @@ const POOL_COMMAND_NAMES = [
   "version-complete",
   "collection-rename",
   "collection-delete",
+  "collection-merge",
   "pool-edit",
   "pool-add",
 ] as const;
@@ -341,6 +348,21 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
       const name = tokens.filter((t) => t !== "--force").join(" ");
       if (!name) return undefined;
       return { kind: "collection-delete", collection: name, force };
+    }
+    case "collection-merge": {
+      // `/collection-merge <源集> | <目标集>`：推荐 `|` 分隔（两边都能带空格）；
+      // 不写 `|` 时要求恰好两段，避免「源集名里有空格」被猜错方向。
+      if (!rest) return { kind: "form", form: "collection-merge" };
+      if (rest.includes("|")) {
+        const [rawFrom, ...rawTo] = rest.split("|");
+        const from = rawFrom.trim();
+        const to = rawTo.join("|").trim();
+        if (!from || !to) return undefined;
+        return { kind: "collection-merge", from, to };
+      }
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length !== 2) return undefined;
+      return { kind: "collection-merge", from: tokens[0], to: tokens[1] };
     }
     default:
       return undefined;
@@ -847,6 +869,96 @@ export function renameCollection(
 }
 
 /**
+ * 合并任务集：源集的全部成员（含「已发生产」）改到目标集名下，成功后删掉源集记录。
+ *
+ * 为什么要单独一条命令：已发生产任务的归集会走 `reject-released`（collection-version.ts），
+ * 它们没有任何入口能改归属，所以「v1.3.6 / 1.3.6」这种同一版本两种写法一旦出现，
+ * 只能靠合并收口 —— 删集会把一批已上线任务变成永久未归集，改名又只能改一个字面量。
+ *
+ * @param options.deferTasks 只校验 + 返回成员快照，不动清单与任务字段。
+ *   有 transport 的编排层（collection-provision.applyCollectionMerge）必须先发群说明再落盘，
+ *   而本文件拿不到 transport，所以把落盘交回给上层；顺序固定为「写字段 → 发群 → 删源集记录」，
+ *   任何一步失败都不会留下「集记录没了、任务还挂着旧集名」的悬空引用。
+ */
+export function mergeCollection(
+  poolRoot: string,
+  from: string,
+  to: string,
+  now: Date,
+  options: { deferTasks?: boolean } = {},
+): { ok: boolean; moved: number; error?: string; failed?: string[]; tasks?: CollectionMember[] } {
+  const source = from.trim();
+  const target = to.trim();
+  if (!source || !target) return { ok: false, moved: 0, error: "源任务集与目标任务集都不能为空" };
+  if (source === target) return { ok: false, moved: 0, error: "源任务集与目标任务集相同，不用合并" };
+  if (target.length > 30) return { ok: false, moved: 0, error: "任务集名字最长 30 个字符" };
+
+  const targetRecord = findCollection(poolRoot, target);
+  // 往冻结的批次里塞任务会让版本统计再次失真，所以已关闭的集不能当目标
+  if (targetRecord?.state === "已关闭") {
+    return {
+      ok: false,
+      moved: 0,
+      error: `任务集「${target}」已关闭，不能并进去；先新建一个活跃的任务集再合并`,
+    };
+  }
+  const sourceRecord = findCollection(poolRoot, source);
+  const members = collectionMembers(poolRoot, source);
+  if (!sourceRecord && members.length === 0) {
+    return {
+      ok: false,
+      moved: 0,
+      error: `找不到任务集「${source}」（清单里没有，也没有任务挂在这个名字下）`,
+    };
+  }
+  // 目标集只在任务上出现过（未登记）时先补登记：否则并进去以后它仍是「看不见的集」
+  if (!targetRecord) {
+    const ensured = ensureCollection(poolRoot, target, now);
+    if (!ensured.ok) return { ok: false, moved: 0, error: ensured.error ?? "创建目标任务集失败" };
+  }
+  if (options.deferTasks) {
+    return { ok: true, moved: members.length, tasks: members };
+  }
+
+  let moved = 0;
+  const failed: string[] = [];
+  for (const task of members) {
+    const data = readManifest(task.dir);
+    if (!data) {
+      failed.push(task.id);
+      continue;
+    }
+    data.collection = target;
+    // version 已退役（版本并入任务集）：残留只会让老判断把任务算进另一个批次
+    data.version = "";
+    data.updated_at = now.toISOString();
+    try {
+      writeFileAtomic(join(task.dir, "manifest.json"), `${JSON.stringify(data, null, 2)}\n`);
+      moved += 1;
+    } catch (err) {
+      failed.push(task.id);
+      debugLog("feishu.pool.collection_merge_write_failed", {
+        id: task.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  // 有写失败就保留源集记录：宁可两个集暂时并存，也不要「任务挂着旧集名、清单里却没有这个集」
+  if (failed.length > 0) {
+    return {
+      ok: false,
+      moved,
+      failed,
+      error: `${failed.length} 个任务写入失败（${failed.join("、")}）；源任务集已保留，修好再合并`,
+    };
+  }
+  const removed = removeCollectionRecord(poolRoot, source);
+  if (!removed.ok) return { ok: false, moved, error: removed.error ?? "移除源任务集记录失败" };
+  debugLog("feishu.pool.collection_merged", { from: source, to: target, moved });
+  return { ok: true, moved };
+}
+
+/**
  * 删任务集：有任务时必须 --force（任务退回「未归集」，不删任务本身）。
  * 池子任务的删除请求一律不做 —— 任务丢了比多一条更难查。
  */
@@ -918,6 +1030,17 @@ export function formatAllPoolList(tasks: PoolTask[]): string {
  */
 export function allStageTasks(poolRoot: string): PoolTask[] {
   return [...readPoolTasks(poolRoot), ...promotedTaskList(poolRoot)];
+}
+
+/**
+ * 所有阶段任务 + 已发生产（任务集视图与删集判据专用）。
+ *
+ * 为什么不能直接用 `allStageTasks`：它不含已发生产，而任务集是**跨阶段**分组 ——
+ * 拿不含上线的清单去数集内成员，会把「集里其实有 9 条已上线任务」显示成 0 条，
+ * 从而给出 force:false 的删集确认卡，执行层却因 9 条成员而拒绝（2026-12-10 实测）。
+ */
+export function allStageTasksIncludingReleased(poolRoot: string): PoolTask[] {
+  return [...readPoolTasks(poolRoot), ...promotedTaskList(poolRoot, { includeReleased: true })];
 }
 
 /** 集内一条任务的快照（R-20261206：改名/删集要按「改前」的集名与版本号逐条判定） */
@@ -1021,9 +1144,16 @@ export function findTaskAnywhere(
  * `/pool-undo <序号>` 的序号按这份清单算：要撤销的任务一定已经离开规划中，
  * 用规划中的序号定位不到它（2026-12-01 实测踩到）。
  */
-export function promotedTaskList(poolRoot: string): PoolTask[] {
+export function promotedTaskList(
+  poolRoot: string,
+  /** includeReleased = 连「已发生产」一起扫（任务集视图要它，池视图与序号定位不要） */
+  options: { includeReleased?: boolean } = {},
+): PoolTask[] {
   const out: PoolTask[] = [];
-  for (const stage of REQUIREMENT_STATUS_DIRS) {
+  const stages = options.includeReleased
+    ? [...REQUIREMENT_STATUS_DIRS, "已发生产"]
+    : REQUIREMENT_STATUS_DIRS;
+  for (const stage of stages) {
     const stageDir = join(poolRoot, stage);
     let names: string[] = [];
     try {
@@ -1282,6 +1412,13 @@ export function runPoolCommand(
       return deleted.released > 0
         ? `已删除任务集「${command.collection}」，其下 ${deleted.released} 个任务退回未归集（任务本身没删）。`
         : `已删除空任务集「${command.collection}」。`;
+    }
+    case "collection-merge": {
+      const merged = mergeCollection(pool.root, command.from, command.to, new Date());
+      if (!merged.ok) return merged.error ?? "任务集合并失败";
+      return merged.moved > 0
+        ? `已把任务集「${command.from}」并入「${command.to}」，${merged.moved} 个任务改到新集名下（阶段、目录、需求群都不变）。`
+        : `任务集「${command.from}」下没有任务，已把这条集记录并进「${command.to}」。`;
     }
     case "collection-new": {
       const ensured = ensureCollection(pool.root, command.name, new Date());

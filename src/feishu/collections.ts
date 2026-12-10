@@ -109,6 +109,27 @@ export function writeCollectionsSafe(poolRoot: string, items: CollectionRecord[]
   }
 }
 
+/**
+ * 从清单里移除一条任务集记录（合并用：源集并入目标集后，源集不该再留在清单里）。
+ *
+ * 找不到就直接成功 —— 合并是幂等的：多会话同时对同一条集做合并时，后一路不该报错；
+ * 历史数据里「只在任务上、没进清单」的集也走这条，删不存在的记录不算失败。
+ */
+export function removeCollectionRecord(poolRoot: string, name: string): { ok: boolean; error?: string } {
+  const trimmed = name.trim();
+  if (!trimmed) return { ok: false, error: "任务集名字不能为空" };
+  const all = readCollections(poolRoot);
+  const next = all.filter((c) => c.name !== trimmed);
+  if (next.length === all.length) return { ok: true };
+  try {
+    writeCollectionsSafe(poolRoot, next);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  debugLog("feishu.collection.record_removed", { name: trimmed });
+  return { ok: true };
+}
+
 /** 按名字找任务集（名字全局唯一，不再按池过滤） */
 export function findCollection(poolRoot: string, name: string): CollectionRecord | undefined {
   return readCollections(poolRoot).find((c) => c.name === name);

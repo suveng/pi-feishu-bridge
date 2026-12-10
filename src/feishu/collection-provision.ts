@@ -11,7 +11,7 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { ensureCollection, findCollection } from "./collections.ts";
+import { ensureCollection, findCollection, removeCollectionRecord } from "./collections.ts";
 import { planCollectionMove } from "./collection-version.ts";
 import { debugLog } from "./debug.ts";
 import { ensureCollectionGroup } from "./collection-group.ts";
@@ -19,6 +19,7 @@ import {
   collectionMembers,
   deleteCollection,
   findTaskAnywhere,
+  mergeCollection,
   poolRootOf,
   renameCollection,
   resolveTaskRefs,
@@ -256,4 +257,83 @@ export async function applyCollectionDelete(ctx: {
   for (const item of results) lines.push(`${item.ok ? (item.warn ? "⚠" : "✓") : "✗"} ${item.taskId}：${item.reason ?? "完成"}`);
   debugLog("feishu.collection.deleted_batch", { name, count: tasks.length });
   return { ok: results.every((item) => item.ok), lines, results };
+}
+
+/**
+ * 合并任务集（编排层）：把「源集」整体并入「目标集」，逐条改归属并到需求群说明。
+ *
+ * 顺序固定为「先写任务字段 → 再发群说明 → 最后删源集记录」：
+ * 删记录放最后，任何一步失败都只停在「源集还在」这种安全状态，
+ * 不会出现「任务挂着旧集名、清单里却没这个集」的悬空引用。
+ *
+ * 已发生产成员也一起改 —— 归集入口对它们一律 reject-released，
+ * 「v1.3.6 / 1.3.6」这种同一版本两种写法的重复集只能靠合并收口（2026-12-10 黄智样提出）。
+ */
+export async function applyCollectionMerge(ctx: {
+  transport: FeishuTransport;
+  cwd: string;
+  from: string;
+  to: string;
+}): Promise<{ ok: boolean; lines: string[]; results: Array<{ taskId: string; ok: boolean; warn?: boolean; reason?: string }> }> {
+  const root = poolRootOf(ctx.cwd);
+  if (!root) return { ok: false, lines: ["没找到需求池目录。"], results: [] };
+  const { transport } = ctx;
+  const now = new Date();
+  const from = ctx.from.trim();
+  const to = ctx.to.trim();
+  // 先只校验 + 拿成员快照：以下三步顺序由本函数自己控制，不能交给 mergeCollection 一把写完
+  const planned = mergeCollection(root, from, to, now, { deferTasks: true });
+  if (!planned.ok) {
+    return { ok: false, lines: [`合并任务集失败：${planned.error ?? "未知原因"}`], results: [] };
+  }
+  const tasks = planned.tasks ?? [];
+  const results: Array<{ taskId: string; ok: boolean; warn?: boolean; reason?: string }> = [];
+  for (const task of tasks) {
+    const dir = join(root, task.stage, task.id);
+    const failed =
+      task.stage === "规划中"
+        ? safeWrite(dir, { collection: to }, now)
+        : safeWrite(dir, { collection: to, version: "" }, now);
+    if (failed) {
+      results.push({ taskId: task.id, ok: false, reason: `写字段失败：${failed}` });
+      continue;
+    }
+    if (task.stage === "规划中") {
+      results.push({ taskId: task.id, ok: true, reason: `已并到「${to}」（阶段与目录不变）` });
+      continue;
+    }
+    const note = await announce(
+      transport,
+      dir,
+      task.id,
+      `任务集「${from}」已并入「${to}」，需求 ${task.id} 现在归在「${to}」下，本群保留作历史记录。`,
+    );
+    const reason = `已并到「${to}」（阶段与目录不变，已推进/上线任务也一并归集）`;
+    results.push(note ? { taskId: task.id, ok: true, warn: true, reason: `${reason}${note}` } : { taskId: task.id, ok: true, reason });
+  }
+  const failedCount = results.filter((item) => !item.ok).length;
+  if (failedCount > 0) {
+    // 有失败就不删源集记录：宁可两个集暂时并存，也不要任务留着旧集名却查不到这个集
+    const lines = [`合并「${from}」→「${to}」有 ${failedCount} 条失败，源任务集已保留，修好后重试：`];
+    for (const item of results) {
+      lines.push(`${item.ok ? (item.warn ? "⚠" : "✓") : "✗"} ${item.taskId}：${item.reason ?? "完成"}`);
+    }
+    debugLog("feishu.collection.merged_batch", { from, to, ok: results.length - failedCount, failed: failedCount });
+    return { ok: false, lines, results };
+  }
+  const removed = removeCollectionRecord(root, from);
+  if (!removed.ok) {
+    return {
+      ok: false,
+      lines: [`任务已全部并到「${to}」，但移除源任务集记录失败：${removed.error ?? "未知原因"}（再点一次即可）`],
+      results,
+    };
+  }
+  const lines = [`已把任务集「${from}」并入「${to}」，逐条结果（任务本身没删）：`];
+  for (const item of results) {
+    lines.push(`${item.ok ? (item.warn ? "⚠" : "✓") : "✗"} ${item.taskId}：${item.reason ?? "完成"}`);
+  }
+  lines.push(`任务集清单里「${from}」已移除；阶段、目录、需求群都不变。`);
+  debugLog("feishu.collection.merged_batch", { from, to, ok: results.length, failed: 0 });
+  return { ok: true, lines, results };
 }

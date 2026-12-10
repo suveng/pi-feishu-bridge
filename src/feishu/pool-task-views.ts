@@ -6,7 +6,7 @@
  * 视图测试只需要造数据对象，两边互不牵连。
  */
 import { relative } from "node:path";
-import { allStageTasks, PLANNING_STAGE_DIR } from "./requirement-pool.ts";
+import { allStageTasksIncludingReleased, PLANNING_STAGE_DIR } from "./requirement-pool.ts";
 import { readTaskDetail, readTaskTrash } from "./pool-task-crud.ts";
 import type { PoolPanelView, PoolPanelViewItem } from "./pool-panel-types.ts";
 import { taskRowButtons } from "./pool-panel-types.ts";
@@ -111,7 +111,7 @@ export function buildCollectionDetailView(
   name: string,
   offset = 0,
 ): { view: PoolPanelView } {
-  const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
+  const tasks = allStageTasksIncludingReleased(poolRoot).filter((task) => task.collection === name);
   if (tasks.length === 0) {
     return { view: { title: `任务集 · ${name}（0 条）`, content: `任务集「${name}」下没有任务。` } };
   }
@@ -214,7 +214,7 @@ export function buildCollectionDeleteConfirmView(
   poolRoot: string,
   name: string,
 ): { ok: boolean; view?: PoolPanelView; error?: string } {
-  const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
+  const tasks = allStageTasksIncludingReleased(poolRoot).filter((task) => task.collection === name);
   if (tasks.length === 0) {
     // 集不存在也可能是「只剩空集记录」，这时也要能删；交给调用层判断记录是否存在
     return {
@@ -248,6 +248,8 @@ export function buildCollectionDeleteConfirmView(
         preview + more,
         "",
         "删除后这些任务**退回未归集**，任务目录与需求文档都不动；只移除这条集记录。",
+        "",
+        "只想把两批同版本任务合成一批（尤其含已上线任务）的，用任务集页的「并入其它集」：删集会让已上线任务变成未归集，而它们之后再也归不了集。",
       ].join("\n"),
       items: [
         {

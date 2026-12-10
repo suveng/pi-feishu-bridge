@@ -17,6 +17,7 @@ export type ArgFormKind =
   | "collection-move"
   | "collection-rename"
   | "collection-delete"
+  | "collection-merge"
   | "collection-new"
   | "pool-undo"
   | "version-new"
@@ -30,6 +31,7 @@ export const ARG_FORM_KINDS: ArgFormKind[] = [
   "collection-move",
   "collection-rename",
   "collection-delete",
+  "collection-merge",
   "collection-new",
   "pool-undo",
   "version-new",
@@ -68,6 +70,10 @@ const FORM_META: Record<ArgFormKind, { title: string; hint: string }> = {
   "collection-rename": { title: "任务集改名", hint: "选任务集，填新名字（≤30 字）。" },
   "collection-delete": { title: "删除任务集", hint: "选任务集与删除方式；强删只把任务退回未归集，不删任务。" },
   "collection-new": { title: "新建任务集", hint: "填集名（≤30 字）。任务集是独立分组，不属于任何池。" },
+  "collection-merge": {
+    title: "并入另一个任务集",
+    hint: "选源任务集与目标任务集：源集下全部任务（含已上线）改到目标名下，源集记录删除；阶段、目录、需求群都不变。目标集已关闭会拦下。",
+  },
   "pool-undo": { title: "撤销推进", hint: "选一个已推进的任务，退回「规划中」并清空版本信息。" },
   "version-new": { title: "新建版本", hint: "填版本号（如 1.4.0），之后可往这个版本推进任务。" },
   "version-close": { title: "关闭任务集（旧口）", hint: "兼容旧文本命令；面板请用「发版并关闭任务集」。" },
@@ -214,6 +220,12 @@ export function buildArgFormElements(
       select = { tag: "select_static", name: "v1", placeholder: { tag: "plain_text", content: "选任务集" }, options, required: true };
       break;
     }
+    case "collection-merge": {
+      const options = data.collections.slice(0, MAX_FORM_ITEMS).map((item) => plainOption(item.name, item.name));
+      if (options.length === 0) return undefined;
+      select = { tag: "select_static", name: "v1", placeholder: { tag: "plain_text", content: "选源任务集" }, options, required: true };
+      break;
+    }
     case "collection-new":
     case "version-new": {
       break;
@@ -263,6 +275,21 @@ export function buildArgFormElements(
       options: [plainOption("只删空集（有任务会拦下）", "only-empty"), plainOption("强删：任务退回未归集", "force")],
       required: true,
     });
+  }
+  if (kind === "collection-merge") {
+    const options = data.collections.slice(0, MAX_FORM_ITEMS).map((item) => plainOption(item.name, item.name));
+    if (options.length > 0) {
+      // 目标集不在这里替用户排除源集（静态下拉不能联动），选重了由 mergeCollection 报「相同」
+      elements.push({
+        tag: "select_static",
+        name: "v2",
+        placeholder: { tag: "plain_text", content: "选目标任务集（源集并入它）" },
+        options,
+        required: true,
+      });
+    } else {
+      elements.push(inputElement("v2", "目标任务集名", "没有现成任务集，填一个（会一并新建）", true));
+    }
   }
   if (kind === "collection-rename") {
     elements.push(inputElement("text", "新集名", "填新的任务集名字（≤30 字）", true));
@@ -361,6 +388,8 @@ export function buildArgFormCommand(kind: ArgFormKind, formValue: Record<string,
     case "collection-delete":
       if (!v1 || !v2) return undefined;
       return v2 === "force" ? `/collection-delete ${v1} --force` : `/collection-delete ${v1}`;
+    case "collection-merge":
+      return v1 && v2 ? `/collection-merge ${v1} | ${v2}` : undefined;
     case "collection-new":
       return text ? `/collection-new ${text} ${v2 || "临时池"}` : undefined;
     case "pool-undo":

@@ -74,7 +74,11 @@ function collectionsRows(): Array<Record<string, unknown>> {
     buttonRow([
       panelButton("看任务集", { op: "collections" }),
       panelButton("＋新建任务集", { op: "form", kind: "collection-new" }, "primary"),
+    ]),
+    buttonRow([
       panelButton("集改名", { op: "form", kind: "collection-rename" }),
+      // 同一版本两种写法（v1.3.6 / 1.3.6）只能靠合并收口：已上线任务没有任何入口能改归属
+      panelButton("并入其它集", { op: "form", kind: "collection-merge" }),
       panelButton("删除任务集", { op: "form", kind: "collection-delete" }),
     ]),
   ];
