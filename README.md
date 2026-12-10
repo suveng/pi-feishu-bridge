@@ -87,6 +87,7 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 | `/sched 新建` | 打开表单：名称 + 时间 + 任务内容 |
 | `/sched 每天 9:00 \| 生成昨日日报` | 一句话建任务（`\|` 前是时间，后面是任务内容） |
 | `/approvals` | 待我审批的单子（仅私聊；卡片里直接同意/拒绝） |
+| `/setup` | 工作区配置体检：配置/权限/审批定义/指令注册/连接健康，一张卡给修复指引（仅私聊） |
 
 ### 定时任务
 
@@ -189,6 +190,43 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 
 局限：审批卡跟踪表在内存里，daemon 重启后旧卡不再自动刷新（`feishu_learn_approval_status`
 工具仍可按实例号续查，权威口径不变）；多节点审批同意后卡片以服务端最新状态为准。
+
+### 新工作区配置体检（/setup）
+
+新工作区配好机器人后，在**私聊**里发 `/setup`，机器人跑一遍只读体检并回一张汇总卡
+（`src/feishu/setup-doctor.ts`），逐项 ✅/❌/⚠️，每个失败项带修复动作：
+
+| 检查项 | 探针（全部 tenant_access_token 只读） | 失败时的修复 |
+| --- | --- | --- |
+| 基础配置 | 读 `config.pi.json`（appId/appSecret/domain） | 配置键指引：键名 + 示例 + 路径，或 `/feishu setup` |
+| 进化审批配置 | `learnApproval.approvalCode`（未配置仅 ⚠️，不用 /learn 可忽略） | 配置键指引 + 审批后台建定义步骤 |
+| API 可达 + 机器人能力 | `GET /bot/v3/info`（无需权限） | 开启机器人能力 / 网络排查指引 |
+| 权限授予状态 | `GET /application/v6/scopes`（无需权限，逐项 grant_status） | 「去授权」按钮点名缺的 scope（权限页 URL） |
+| 审批定义 + 表单控件 | `GET /approval/v4/approvals/:code` + 控件解析 | 缺控件 → 审批后台加「多行文本」；缺权限 → 授权卡 |
+| 斜杠指令注册 | `GET /application/v7/app_slash_commands` 对比注册表 | **一键修复**：重跑幂等注册（syncSlashCommands） |
+| WS 长连接健康 | 复用 PR #7 的连接状态快照 | /feishu restart 指引 |
+
+安全与能力边界（2026-12 查证 open.feishu.cn 官方文档）：
+
+- **卡片按钮 fail-closed 私聊门**（PR #9 口径）：「重新检查」「一键注册指令」在服务端按
+  `GET /im/v1/chats/:chat_id` 的 chat_mode 再校验一次；群聊、接口失败、业务码非 0、
+  拿不到 chatId 一律拒绝，绝不跑体检或发写请求。该探针需要 `im:chat` / `im:chat:read` /
+  `im:chat:readonly` 任一权限，未开通时按钮会永远回「无法确认会话类型」（体检里会 ⚠️ 提醒）。
+- **不做自动改应用/自动发布**：application v7 的 `base/config/ability` PATCH 与 `publish`
+  虽然收 tenant token（scope `application:application:patch`），但官方明确不支持
+  「机器人助手等其他渠道」创建的自建应用（扫码 registerApp 建的正是此类），且改动要
+  提交发布 + 审核才生效。所以体检只做只读诊断 + 引导手动步骤；唯一自动修复是重跑
+  斜杠指令注册（幂等、桥接既有能力）。对照文档：
+  [base/patch](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/application-v7/application-v7/application-base/patch) /
+  [config/patch](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/application-v7/application-v7/application-config/patch) /
+  [ability/patch](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/application-v7/application-v7/application-ability/patch) /
+  [publish](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/application-v7/application-v7/application-publish/create)。
+- **「允许撤销审批中的申请」开关无法通过 API 探测**：体检卡如实写明；撤回被拒时按
+  审批卡提示去审批管理后台 → 该审批 → 更多设置勾选。
+- 权限前提：体检本身只需桥接已有的基础权限；`GET /application/v6/scopes` 与
+  `GET /bot/v3/info` 无需额外权限。被体检点名的权限（如
+  `application:app_slash_command:write`、`im:message.group_msg`、审批组合）在开发者后台
+  开通后需**发布应用版本**才生效，再点卡上「重新检查」。
 
 ## Pi 里怎么管理
 

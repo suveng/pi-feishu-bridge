@@ -40,6 +40,7 @@ import type { FeishuConfig, FeishuStatus } from "../../feishu/types.ts";
 import { createCardActionHandler } from "../../feishu/card-actions.ts";
 import { FeishuScheduleService } from "../../feishu/schedule-service.ts";
 import { FeishuApprovalService } from "../../feishu/approval-service.ts";
+import { FeishuSetupService } from "../../feishu/setup-service.ts";
 import { FeishuScheduler } from "../../feishu/scheduler.ts";
 import { ScheduleStore } from "../../feishu/schedule-store.ts";
 import { LearnApprovalClient } from "../../feishu/learn-approval.ts";
@@ -145,11 +146,19 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     getConfig: () => loadConfig(),
     configPath: CONFIG_PI_PATH,
   });
+  // 配置体检（/setup）：新工作区的配置/权限/审批/指令注册/连接健康诊断 + 引导卡片
+  const setupService = new FeishuSetupService({
+    getTransport: () => transport,
+    getConfig: () => loadConfig(),
+    configPath: CONFIG_PI_PATH,
+  });
   const messageHandler = new FeishuMessageHandler(conversations, () => transport, bridgeStore, {
     // /sched：定时任务的建/改/删/跑全在飞书里完成
     schedule: scheduleService,
     // /approvals：待我审批的单子（卡片里直接同意/拒绝，安全校验同审批卡）
     approvals: approvalService,
+    // /setup：配置体检汇总卡（仅私聊；卡片按钮另有服务端私聊门）
+    setup: setupService,
     /**
      * 飞书里 `/restart`：换一份新代码继续跑，会话上下文不丢。
      *
@@ -499,7 +508,7 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
       cfg,
       (msg) => messageHandler.handle(msg),
       // 第 4 参把 bridgeStore 交给卡片回调：发版审查的会话要绑到审查群路由上，否则结论回不到群里
-      createCardActionHandler(conversations, () => transport, scheduleService, () => bridgeStore, approvalService),
+      createCardActionHandler(conversations, () => transport, scheduleService, () => bridgeStore, approvalService, setupService),
     );
     // 审批实例状态变更事件（approval_instance，v1）→ 审批服务刷新卡片/通知
     transport.setApprovalEventHandler((data) => approvalService.handleInstanceEvent(data));
