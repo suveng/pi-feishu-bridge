@@ -75,11 +75,15 @@ function failureFixes(error: unknown, appId: string | undefined, fallbackScopes:
   const info = extractApprovalError(error);
   const kind = classifyApprovalFailure(info);
   if (kind.kind === "scope") {
+    const scopes = kind.scopes.length ? kind.scopes : fallbackScopes;
     return [{
       kind: "scope",
-      scopes: kind.scopes.length ? kind.scopes : fallbackScopes,
+      scopes,
       consoleUrl: permissionConsoleUrl(appId),
-      detail: `开通后需**发布应用版本**才生效。原始错误：${truncate(kind.msg)}`,
+      // 抠不出 scope 名且探针没有兜底权限时，给通用核对指引，避免渲染空的「需要开通」列表
+      detail: scopes.length
+        ? `开通后需**发布应用版本**才生效。原始错误：${truncate(kind.msg)}`
+        : `错误未点名具体权限：请到开发者后台「权限管理」页按所调接口的文档核对并开通所需权限，开通后需**发布应用版本**才生效。原始错误：${truncate(kind.msg)}`,
     }];
   }
   return [{ kind: "manual", detail: `${manualDetail}原始错误：${truncate(info.msg)}` }];
@@ -167,8 +171,11 @@ async function checkApiReachability(deps: SetupDoctorDeps): Promise<SetupCheck> 
     };
   }
   try {
-    const data = await callApi(deps.api, "查询机器人信息失败", { url: "/open-apis/bot/v3/info", method: "GET" });
-    const name = data?.bot?.app_name ?? data?.app_name;
+    // 官方响应体里 bot 在**顶层**（{ code, msg, bot: {...} }，不在 data 下），
+    // 与 transport.probeBotOpenId 同口径；保留 data 包裹兜底防网关形状差异。
+    const res = await deps.api.request({ url: "/open-apis/bot/v3/info", method: "GET" });
+    assertApiOk(res, "查询机器人信息失败");
+    const name = res?.bot?.app_name ?? res?.data?.bot?.app_name;
     return { id: "api", title, status: "ok", detail: name ? `机器人「${name}」可达。` : "API 可达，机器人能力已开启。", fixes: [] };
   } catch (error) {
     return {
