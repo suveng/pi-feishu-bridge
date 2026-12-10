@@ -341,6 +341,8 @@ export function loadBaseConfig(): FeishuConfig | undefined {
       cardActionWebhookHost: env("CARD_ACTION_WEBHOOK_HOST")?.trim() || DEFAULT_CONFIG.cardActionWebhookHost,
       cardActionWebhookPort: parsePort(env("CARD_ACTION_WEBHOOK_PORT")) ?? defaultCardActionWebhookPort(),
       cardActionWebhookPath: normalizeWebhookPath(env("CARD_ACTION_WEBHOOK_PATH")) || DEFAULT_CONFIG.cardActionWebhookPath,
+      verificationToken: env("VERIFICATION_TOKEN")?.trim() || undefined,
+      encryptKey: env("ENCRYPT_KEY")?.trim() || undefined,
       language: (env("LANGUAGE") as "zh" | "en") || DEFAULT_CONFIG.language,
       // 版本完结播报群 chat_id（oc_ 开头）；空则按群名兜底查
       releaseAnnounceChatId: env("RELEASE_ANNOUNCE_CHAT_ID")?.trim() || undefined,
@@ -386,6 +388,8 @@ export function loadBaseConfig(): FeishuConfig | undefined {
     cardActionWebhookHost: cfg.cardActionWebhookHost || DEFAULT_CONFIG.cardActionWebhookHost,
     cardActionWebhookPort: typeof cfg.cardActionWebhookPort === "number" ? cfg.cardActionWebhookPort : defaultCardActionWebhookPort(),
     cardActionWebhookPath: normalizeWebhookPath(cfg.cardActionWebhookPath) || DEFAULT_CONFIG.cardActionWebhookPath,
+    verificationToken: typeof cfg.verificationToken === "string" ? cfg.verificationToken.trim() || undefined : undefined,
+    encryptKey: typeof cfg.encryptKey === "string" ? cfg.encryptKey.trim() || undefined : undefined,
     language: cfg.language || DEFAULT_CONFIG.language,
     // 版本完结播报群：不设默认值，缺省时按群名找（见 release-complete.ts）
     releaseAnnounceChatId: cfg.releaseAnnounceChatId,

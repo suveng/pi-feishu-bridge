@@ -32,7 +32,19 @@ export class FeishuCardActionWebhook {
   async start() {
     if (this.server) return;
     const lark = await import("@larksuiteoapi/node-sdk");
-    const dispatcher = new lark.CardActionHandler({}, async (data: any) => {
+    // 签名校验：verificationToken/encryptKey 来自开发者后台「事件与回调」。
+    // 两者都没配时保持旧行为（不校验），但必须把风险说清楚：审批同意/拒绝也走这条通道。
+    const verificationToken = this.config.verificationToken?.trim() || undefined;
+    const encryptKey = this.config.encryptKey?.trim() || undefined;
+    if (!verificationToken && !encryptKey) {
+      console.error(
+        "[feishu] ⚠️ 卡片回调 webhook 未配置 verificationToken/encryptKey：请求不做签名校验，"
+        + `能访问 ${this.getEndpointLabel()} 的任何人都可伪造卡片动作（含审批同意/拒绝）。`
+        + "建议在 config.pi.json 配置开发者后台「事件与回调」的这两项，或改用 cardActionMode=ws。",
+      );
+      debugLog("feishu.card.webhook.unverified", { endpoint: this.getEndpointLabel() });
+    }
+    const dispatcher = new lark.CardActionHandler({ verificationToken, encryptKey, loggerLevel: lark.LoggerLevel.error }, async (data: any) => {
       let action;
       try {
         action = normalizeCardAction(data);

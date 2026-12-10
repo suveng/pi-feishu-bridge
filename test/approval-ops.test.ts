@@ -163,6 +163,40 @@ test("待办列表：tasks/query topic=1 + user_id，映射 process_id 为实例
   assert.deepEqual(tasks[0], { taskId: "t1", instanceCode: "IC1", title: "进化审批", definitionName: "Pi 进化审批", initiatorNames: ["张三"] });
 });
 
+/* ---------------- 待办列表按审批定义过滤（与 approve/reject 的 approval_code 同口径） ---------------- */
+
+function pendingApi(tasks: any[]) {
+  return { request: async () => ({ code: 0, data: { tasks } }) };
+}
+
+test("安全：按 definitionCode 过滤——别的审批定义的实例不进列表（列出来也点不动）", async () => {
+  const api = pendingApi([
+    { task_id: "t1", process_id: "IC1", title: "本定义", definition_code: "AC" },
+    { task_id: "t2", process_id: "IC2", title: "别的定义", definition_code: "OTHER" },
+  ]);
+  const tasks = await listPendingTasks(api, "ou_approver", "AC");
+  assert.deepEqual(tasks.map((t) => t.instanceCode), ["IC1"]);
+});
+
+test("安全：传了 definitionCode 时，缺 definition_code 的任务一律丢弃（fail-closed，不猜归属）", async () => {
+  const api = pendingApi([
+    { task_id: "t1", process_id: "IC1", title: "无定义字段" },
+    { task_id: "t2", process_id: "IC2", title: "空定义字段", definition_code: "  " },
+    { task_id: "t3", process_id: "IC3", title: "本定义", definition_code: " AC " },
+  ]);
+  const tasks = await listPendingTasks(api, "ou_approver", "AC");
+  assert.deepEqual(tasks.map((t) => t.instanceCode), ["IC3"]);
+});
+
+test("不传 definitionCode 时不过滤（纯查询场景兼容）", async () => {
+  const api = pendingApi([
+    { task_id: "t1", process_id: "IC1", title: "A", definition_code: "AC" },
+    { task_id: "t2", process_id: "IC2", title: "B", definition_code: "OTHER" },
+  ]);
+  const tasks = await listPendingTasks(api, "ou_approver");
+  assert.deepEqual(tasks.map((t) => t.instanceCode), ["IC1", "IC2"]);
+});
+
 test("业务失败（code!=0）抛 ApprovalApiError 且保留 code/msg", async () => {
   const api = { request: async () => ({ code: 99991672, msg: "Access denied. One of the following scopes is required: [approval:approval]" }) };
   await assert.rejects(
