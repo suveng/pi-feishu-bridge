@@ -86,6 +86,7 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 | `/sched` | 打开定时任务面板：列表、暂停/恢复、立即执行、改通知落点、删除、新建 |
 | `/sched 新建` | 打开表单：名称 + 时间 + 任务内容 |
 | `/sched 每天 9:00 \| 生成昨日日报` | 一句话建任务（`\|` 前是时间，后面是任务内容） |
+| `/approvals` | 待我审批的单子（仅私聊；卡片里直接同意/拒绝） |
 
 ### 定时任务
 
@@ -111,6 +112,58 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 - **同一任务不会重入**：上一轮还在跑时，这一次直接跳过；不同任务之间也排队执行，避免几个大任务同时抢 CPU。
 - **桥接没连上飞书时不消耗触发**：连上之后照常补跑，不会因为启动期那几分钟把一次触发吃掉。
 - 任务卡片会显示上次执行结果；失败时执行错误也会写进任务状态，并在通知会话里发一条纯文本兜底。
+
+### 进化审批闭环（/learn 的授权通道）
+
+`/learn 应用` 的改动必须先过一张飞书审批单（`src/feishu/learn-approval.ts` 建单）。
+建单成功后机器人会往发起会话发一张**审批卡**，不用再去飞书「审批」应用里操作：
+
+- **同意 / 拒绝**：仅该审批单的**当前审批人**可点。服务端先查实例详情，按点击者 open_id
+  精确匹配仍 PENDING 的任务（fail-closed：详情缺失/匹配不到一律拒绝），再代本人操作；
+  其他人点击只回 toast 提示，绝不发出审批请求。
+- **催办**：仅发起人可点。官方催办接口（instances/remind）仅 user_access_token，
+  这里用**机器人私信**当前 PENDING 的审批人代替。
+- **撤回**：仅发起人可点。前提：管理员在**审批管理后台 → 该审批定义 → 更多设置**勾选
+  「允许撤销审批中的申请」；未开时卡片会写明要开哪个开关。
+- **状态推送**：建单时自动调 `approvals/:code/subscribe`（tenant token）订阅审批事件，
+  实例状态变更经既有 WS 通道（v1 事件 `approval_instance`）实时刷卡 + 会话通知；
+  订阅成功后仍保留 60s 一次的安全轮询，订阅失败退回 5s 轮询（`learnApproval.pollIntervalSec` 可调）。
+- **自动配置引导**：`learnApproval.approvalCode` 未配置/审批定义不可达时发**配置引导卡**
+  （写明配置键、路径与审批后台链接）；API 缺权限时发**授权卡**（点名缺的 scope +
+  去授权链接 + 「已授权，重试」按钮，授权后原地重试）。
+
+配置（`<工作区>/.pi/feishu/config.pi.json`）：
+
+```json
+{ "learnApproval": { "approvalCode": "<审批定义的 approval_code>", "pollIntervalSec": 5 } }
+```
+
+所需 API 权限（开发者后台开通后**发布应用版本**生效）：
+
+| 能力 | 接口（全部 tenant_access_token） | 权限（任一即可） |
+| --- | --- | --- |
+| 建单/查详情 | `POST /approval/v4/instances`、`GET /approval/v4/instances/:id` | `approval:approval` 或 `approval:approval:readonly`（查）/ `approval:instance` |
+| 同意/拒绝 | `POST /approval/v4/tasks/approve`、`/tasks/reject` | `approval:approval` 或 `approval:approval:readonly` 或 `approval:task` |
+| 撤回 | `POST /approval/v4/instances/cancel` | `approval:approval` 或 `approval:approval:readonly` 或 `approval:instance` |
+| 事件订阅 | `POST /approval/v4/approvals/:code/subscribe` | `approval:approval` 或 `approval:definition` |
+| 待办列表 | `GET /approval/v4/tasks/query` | `approval:approval:readonly` |
+| 催办私信 | `POST /im/v1/messages` | 机器人发消息权限（桥接已有） |
+
+为什么不用新版接口（2026-12 查证官方文档，SDK 1.74）：新版 `tasks/pass`、`tasks/refuse`、
+`instances/remind`、`instances/recall`、`instances/detail`、`instances/subscription` 只收
+**user_access_token**（要新 OAuth 流程）；旧版等价接口收 tenant token + `user_id` 代操作，
+能力对齐且无需用户授权。对照文档：
+[pass](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/task/pass) /
+[approve](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/task/approve) /
+[refuse](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/task/refuse) /
+[reject](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/task/reject) /
+[recall](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/instance/recall) /
+[cancel](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/instance/cancel) /
+[subscription](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/instance/subscription) /
+[事件订阅](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/approval/subscribe)。
+
+局限：审批卡跟踪表在内存里，daemon 重启后旧卡不再自动刷新（`feishu_learn_approval_status`
+工具仍可按实例号续查，权威口径不变）；多节点审批同意后卡片以服务端最新状态为准。
 
 ## Pi 里怎么管理
 

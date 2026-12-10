@@ -39,6 +39,7 @@ import { withBackoffRetry } from "../../feishu/retry.ts";
 import type { FeishuConfig, FeishuStatus } from "../../feishu/types.ts";
 import { createCardActionHandler } from "../../feishu/card-actions.ts";
 import { FeishuScheduleService } from "../../feishu/schedule-service.ts";
+import { FeishuApprovalService } from "../../feishu/approval-service.ts";
 import { FeishuScheduler } from "../../feishu/scheduler.ts";
 import { ScheduleStore } from "../../feishu/schedule-store.ts";
 import { LearnApprovalClient } from "../../feishu/learn-approval.ts";
@@ -138,9 +139,17 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     scheduler,
     getTransport: () => transport,
   });
+  // 审批闭环：同意/拒绝/催办/撤回卡片 + 状态推送（轮询兜底）+ 缺配置/缺权限引导卡
+  const approvalService = new FeishuApprovalService({
+    getTransport: () => transport,
+    getConfig: () => loadConfig(),
+    configPath: CONFIG_PI_PATH,
+  });
   const messageHandler = new FeishuMessageHandler(conversations, () => transport, bridgeStore, {
     // /sched：定时任务的建/改/删/跑全在飞书里完成
     schedule: scheduleService,
+    // /approvals：待我审批的单子（卡片里直接同意/拒绝，安全校验同审批卡）
+    approvals: approvalService,
     /**
      * 飞书里 `/restart`：换一份新代码继续跑，会话上下文不丢。
      *
@@ -267,11 +276,33 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
   };
 
   // 【提交】只建单：发起人取自该会话最近一条消息的发送者（审批单里要显示是谁要进化）
+  // 建单成功 → 发审批卡到发起会话（同意/拒绝/催办/撤回）；失败 → 发配置引导卡/授权卡，
+  // 而不是只回一段文本（owner 要求：机器人帮配置，缺权限发卡片确认授权）。
   conversations.setLearnApprovalSubmitter(async (key, body) => {
-    const client = buildLearnApprovalClient();
-    const senderOpenId = bridgeStore.getRoute(key)?.senderOpenId;
-    if (!senderOpenId) throw new Error("拿不到该会话的发送人 open_id，无法发起审批");
-    return client.create({ body, applicantOpenId: senderOpenId });
+    const route = bridgeStore.getRoute(key);
+    try {
+      const client = buildLearnApprovalClient();
+      const senderOpenId = route?.senderOpenId;
+      if (!senderOpenId) throw new Error("拿不到该会话的发送人 open_id，无法发起审批");
+      const result = await client.create({ body, applicantOpenId: senderOpenId });
+      if (result.ok && result.instanceCode && route?.chatId) {
+        await approvalService.trackCreated({
+          instanceCode: result.instanceCode,
+          chatId: route.chatId,
+          applicantOpenId: senderOpenId,
+          body,
+        });
+      } else if (!result.ok && route?.chatId) {
+        await approvalService.handleSubmitFailure(route.chatId, { detail: result.detail ?? "未知原因", code: result.code });
+      }
+      return result;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (route?.chatId) {
+        await approvalService.handleSubmitFailure(route.chatId, { detail }).catch(() => undefined);
+      }
+      throw error;
+    }
   });
 
   // 【查询】按实例号查一次状态：给「超时 / 被打断后用同一张单续查」用，不重发
@@ -454,6 +485,7 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     gatewayLock = lockResult.handle;
     gatewayLock.setOnLost(async () => {
       scheduler.stop();
+      approvalService.stop();
       await transport?.stop();
       transport = undefined;
       gatewayLock = undefined;
@@ -467,8 +499,10 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
       cfg,
       (msg) => messageHandler.handle(msg),
       // 第 4 参把 bridgeStore 交给卡片回调：发版审查的会话要绑到审查群路由上，否则结论回不到群里
-      createCardActionHandler(conversations, () => transport, scheduleService, () => bridgeStore),
+      createCardActionHandler(conversations, () => transport, scheduleService, () => bridgeStore, approvalService),
     );
+    // 审批实例状态变更事件（approval_instance，v1）→ 审批服务刷新卡片/通知
+    transport.setApprovalEventHandler((data) => approvalService.handleInstanceEvent(data));
     const startedTransport = transport;
     try {
       // 启动期一次性初始化最容易撞上瞬时断连（ECONNRESET / socket hang up）：
@@ -527,6 +561,7 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
   async function stop() {
     // 先停调度：否则停服瞬间还会往飞书发一条注定发不出去的卡片
     scheduler.stop();
+    approvalService.stop();
     await transport?.stop();
     transport = undefined;
     await gatewayLock?.release();

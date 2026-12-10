@@ -54,6 +54,10 @@ export class FeishuCardActionWebhook {
         // Feishu/Lark requires the webhook response body to use the wrapped format:
         //   { "card": { "type": "raw", "data": { ... card JSON ... } } }
         // The Lark SDK's adaptDefault sends the return value as-is, so we wrap here.
+        // 审批安全拒绝等场景只回 {toast}：与 WS 路径一致，直接透传不包 card。
+        if (result && typeof result === "object" && "toast" in (result as Record<string, unknown>)) {
+          return result;
+        }
         if (result) {
           return { card: { type: "raw", data: result } };
         }

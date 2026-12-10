@@ -52,6 +52,8 @@ export class FeishuTransport {
   private readonly config: FeishuConfig;
   private readonly onMessage: (msg: FeishuMessage) => Promise<void>;
   private readonly onCardAction: (action: FeishuCardAction) => Promise<object | undefined | void>;
+  /** 审批实例状态事件处理器（approval_instance，v1 平铺字段） */
+  private approvalEventHandler?: (data: any) => Promise<void> | void;
 
   private sendRetries() {
     return this.config.sendMaxRetries ?? 2;
@@ -139,6 +141,11 @@ export class FeishuTransport {
       "im.message.receive_v1": async (data: unknown) => this.handleRawMessage(data),
       "im.message.reaction.created_v1": async () => undefined,
       "im.chat.member.bot.added_v1": async () => undefined,
+      // 审批实例状态变更（v1 事件，需先调 approvals/:code/subscribe，tenant token）。
+      // RequestHandle.parse 对无 schema 的 v1 事件按 event.type 分派，字段已平铺。
+      "approval_instance": async (data: unknown) => {
+        await this.approvalEventHandler?.(data);
+      },
     });
 
     // Always register the WS card action handler. When the app is connected
@@ -406,6 +413,10 @@ export class FeishuTransport {
     // The WSClient sends the return value back to the Feishu platform as
     // the card callback response. It must use the wrapped format:
     //   { "card": { "type": "raw", "data": { ... card JSON ... } } }
+    // 审批安全校验等场景只回 toast（不改动卡片）：{ toast: { type, content } } 直接透传。
+    if (result && typeof result === "object" && "toast" in (result as Record<string, unknown>)) {
+      return result;
+    }
     if (result) {
       return { card: { type: "raw", data: result } };
     }
@@ -456,6 +467,11 @@ export class FeishuTransport {
   /** 供 ReplyCard / CardKit 登记出站消息 id */
   rememberOutboundMessageId(messageId: string) {
     this.rememberBotOutboundMessageId(messageId);
+  }
+
+  /** 审批实例状态事件（approval_instance）的处理器；由适配层接 FeishuApprovalService */
+  setApprovalEventHandler(handler: (data: any) => Promise<void> | void) {
+    this.approvalEventHandler = handler;
   }
 
   private rememberBotOutboundMessageId(messageId: string | undefined) {

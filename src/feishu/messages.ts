@@ -15,6 +15,7 @@ export type BotCommand =
   | { name: "commands" }
   | { name: "delivery" }
   | { name: "sched"; args: string }
+  | { name: "approvals" }
   | { name: "config"; key?: string; value?: string; clearTarget?: string }
   | { name: "restart"; force?: boolean }
   /**
@@ -206,6 +207,9 @@ export function parseBotCommand(text: string): BotCommand | undefined {
   if (normalized === "/sched") return { name: "sched", args: "" };
   const schedMatch = trimmed.match(/^\/sched(?:\s+([\s\S]+))?$/);
   if (schedMatch) return { name: "sched", args: (schedMatch[1] || "").trim() };
+
+  // /approvals：待我审批的单子（tenant token 代查，点击者本人的 open_id）
+  if (normalized === "/approvals") return { name: "approvals" };
   // /restart：重启桥接进程（保留会话上下文）。force = 有回复在生成时强行中止后重启。
   if (normalized === "/restart") return { name: "restart" };
   if (normalized === "/restart force") return { name: "restart", force: true };
@@ -249,6 +253,7 @@ export function getCommandList(): string {
     "/stop — 停止当前生成",
     "/delivery — 设置「正在生成时又收到新消息」怎么处理（排队 / 立即打断，仅私聊）",
     "/sched — 定时任务：到点让 Pi 跑一轮并把结果发回会话（面板 / 新建 / 一句话建任务）",
+    "/approvals — 待我审批的单子（卡片里直接同意/拒绝）",
     "/restart — 重启桥接进程，加载最新代码（保留会话上下文；/restart force 强制中止在跑的回复）",
     "/config — 查看/修改运行时配置（群触发、流式等）",
     "/config <key> <value> — 设置白名单配置并立即生效",
