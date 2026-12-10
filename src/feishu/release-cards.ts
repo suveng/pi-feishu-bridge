@@ -14,6 +14,7 @@
  * 1.0 卡里放 2.0 组件（form / multi_select_static）则被客户端降级成「请升级至最新版本客户端」。
  */
 import {
+  cachedCollectionTasks,
   canCompleteVersion,
   completionBlockers,
   notReleased,
@@ -64,9 +65,10 @@ function plain(text: string): object {
 export type VersionRow = {
   /** 现在行 = 一个任务集（含预置「临时任务集」），不再只认版本号形态的集名 */
   record: CollectionRecord;
-  /** 版本内需求数（含已发生产） */
+  /** 该任务集自己的成员数（含已发生产）。集口径：只看 `manifest.collection` 精确相等，
+   * 不再按「版本号归一」合并 —— `v1.3.6` 与 `1.3.6` 是两个不同的集（黄智样 2026-12-10 指定）。 */
   total: number;
-  /** 还没发生产的条数（只含版本内需求） */
+  /** 该任务集里还没发生产的条数 */
   pending: number;
   /** 与 `canCompleteVersion` 同口径：空版本也算不能完成 */
   canComplete: boolean;
@@ -87,10 +89,14 @@ export type VersionRow = {
 export function buildVersionRows(poolRoot: string): VersionRow[] {
   return readCollections(poolRoot).map((record) => {
     const check = canCompleteVersion(poolRoot, record.name);
+    // 行上的两个数字取**该集自己的成员**：版本口径会把 `v1.3.6` 与 `1.3.6` 归一后合并计数，
+    // 两个集显示同一个 22 条（现网 669 条里 27 条有 collection、0 条有 version），
+    // 用户看不出某个集到底装了哪些需求（黄智样 2026-12-10 拍板）。
+    const members = cachedCollectionTasks(poolRoot, record.name);
     return {
       record,
-      total: check.result.tasks.length,
-      pending: notReleased(check.result).length,
+      total: members.tasks.length,
+      pending: notReleased(members).length,
       canComplete: check.ok,
       blockers: completionBlockers(poolRoot, record.name),
     };

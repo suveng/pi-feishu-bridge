@@ -88,9 +88,11 @@ test("TC-F-RELEASE-002-30/31 版本列表：进行中显示进度与「发版审
     "utf8",
   );
   // 1.0：8 条已上线 + 3 条未上线；0.9：全上线
-  for (let i = 0; i < 8; i += 1) addNeed(root, "已发生产", `R-UP${i}`, { version: "1.0" });
-  for (let i = 0; i < 3; i += 1) addNeed(root, "待发布", `R-LATE${i}`, { version: "1.0" });
-  addNeed(root, "已发生产", "R-OLD", { version: "0.9" });
+  // 归属一律写 `collection`：现网 669 条任务里 27 条有 collection、0 条有 version（迁移已完成），
+  // 卡片上「需求 N 条」按集口径算（2026-12-10 黄智样定），写 version 会被算成 0 条。
+  for (let i = 0; i < 8; i += 1) addNeed(root, "已发生产", `R-UP${i}`, { collection: "1.0" });
+  for (let i = 0; i < 3; i += 1) addNeed(root, "待发布", `R-LATE${i}`, { collection: "1.0" });
+  addNeed(root, "已发生产", "R-OLD", { collection: "0.9" });
 
   const rows = buildVersionRows(root);
   assert.deepEqual(rows.map((row) => [row.record.name, row.total, row.pending]), [
@@ -171,7 +173,7 @@ test("TC-F-RELEASE-002-31 版本行：判据用 canCompleteVersion，且顶部�
     ]),
     "utf8",
   );
-  addNeed(root, "已发生产", "R-OK", { version: "1.3.6" });
+  addNeed(root, "已发生产", "R-OK", { collection: "1.3.6" });
   addNeed(root, "待发布", "R-FLOAT"); // 没 version 也没 collection：悬空待发布
   const rows = buildVersionRows(root);
   const row = rows.find((r) => r.record.name === "1.3.6");
@@ -407,4 +409,39 @@ test("TC-POOL-190 临时任务集不建群：关闭回复不把「找不到播�
   // 普通版本集仍按原口径报警（回归保护：别把这条兜底扩散到所有集）
   const normal = formatCompleteCollectionReply({ ok: true, total: 3, announceError: "找不到群" } as any, "1.3.7");
   assert.match(normal, /⚠️ 播报没发出去/);
+});
+
+/**
+ * 现网复现（2026-12-10 黄智样）：任务集 `v1.3.6`(9 条) 与 `1.3.6`(13 条) 是两个不同的集，
+ * 早先按「版本号归一」合并计数，两行都显示 22 条，看着像「还是显示的全部任务」。
+ * 用户拍板用单集成员数，本用例钉住它不许回退。
+ */
+test("TC-POOL-195 名字仅差 v 前缀的两个任务集各算自己的成员，不合并成版本合计", () => {
+  const { root } = makeWorkspace();
+  writeFileSync(
+    join(root, "任务集.json"),
+    JSON.stringify([
+      { name: "v1.3.6", state: "活跃", created_at: "2026-12-01T00:00:00.000Z" },
+      { name: "1.3.6", state: "活跃", created_at: "2026-12-01T00:00:00.000Z" },
+    ]),
+    "utf8",
+  );
+  // v1.3.6 集：2 条都已发生产
+  addNeed(root, "已发生产", "R-M1", { collection: "v1.3.6" });
+  addNeed(root, "已发生产", "R-M2", { collection: "v1.3.6" });
+  // 1.3.6 集：3 条，其中 1 条还没上线
+  addNeed(root, "已发生产", "R-N1", { collection: "1.3.6" });
+  addNeed(root, "测试中", "R-N2", { collection: "1.3.6" });
+  addNeed(root, "待发布", "R-N3", { collection: "1.3.6" });
+
+  const rows = buildVersionRows(root);
+  assert.deepEqual(
+    rows.map((row) => [row.record.name, row.total, row.pending]),
+    [
+      ["v1.3.6", 2, 0],
+      // pending 口径是「还没发生产」：测试中与待发布都算，所以是 2 不是 1
+      ["1.3.6", 3, 2],
+    ],
+    "两行必须各算自己的成员；出现 5/5 或 3/3 就说明又按版本号归并了",
+  );
 });

@@ -246,6 +246,23 @@ function cacheKey(poolRoot: string, version: string): string {
   return `${poolRoot}::${normalizeVersion(version)}`;
 }
 
+/** 集口径缓存键：**必须用精确集名**。
+ * `cacheKey` 走 `normalizeVersion` 会把 `v1.3.6` 与 `1.3.6` 归一共用一条缓存，
+ * 两个任务集就会显示同一个数字 —— 2026-12-10 黄智样报「任务集清单还是显示全部任务」的根因之一。 */
+function collectionCacheKey(poolRoot: string, collection: string): string {
+  return `${poolRoot}::collection::${collection.trim()}`;
+}
+
+/** 带缓存的集口径明细；写入归属 / 关闭集后必须调 `invalidateVersionTasks` */
+export function cachedCollectionTasks(poolRoot: string, collection: string): CollectionTasksResult {
+  const key = collectionCacheKey(poolRoot, collection);
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
+  const value = collectionTasks(poolRoot, collection);
+  cache.set(key, { at: Date.now(), value });
+  return value;
+}
+
 /** 带缓存的版本明细；写入归属 / 关闭版本后必须调 `invalidateVersionTasks` */
 export function cachedVersionTasks(poolRoot: string, version: string): VersionTasksResult {
   const key = cacheKey(poolRoot, version);
@@ -256,10 +273,12 @@ export function cachedVersionTasks(poolRoot: string, version: string): VersionTa
   return value;
 }
 
-/** 清缓存；不传版本就清这个池的全部 */
+/** 清缓存；不传版本就清这个池的全部。
+ * 单版本清理要连集口径那条一起删：`canCompleteVersion` 现在走集缓存，只删版本键会留着脏数字。 */
 export function invalidateVersionTasks(poolRoot: string, version?: string): void {
   if (version) {
     cache.delete(cacheKey(poolRoot, version));
+    cache.delete(collectionCacheKey(poolRoot, version));
     return;
   }
   for (const key of cache.keys()) {
