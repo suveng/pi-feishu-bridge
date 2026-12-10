@@ -38,13 +38,33 @@ export class FeishuCardActionWebhook {
     const encryptKey = this.config.encryptKey?.trim() || undefined;
     if (!verificationToken && !encryptKey) {
       console.error(
-        "[feishu] ⚠️ 卡片回调 webhook 未配置 verificationToken/encryptKey：请求不做签名校验，"
+        "[feishu] ⚠️ 卡片回调 webhook 未配置 verificationToken/encryptKey：两种回调格式（旧版平铺 / schema2.0）都不做签名校验，"
         + `能访问 ${this.getEndpointLabel()} 的任何人都可伪造卡片动作（含审批同意/拒绝）。`
         + "建议在 config.pi.json 配置开发者后台「事件与回调」的这两项，或改用 cardActionMode=ws。",
       );
       debugLog("feishu.card.webhook.unverified", { endpoint: this.getEndpointLabel() });
+    } else if (!verificationToken && encryptKey) {
+      // 只配 encryptKey：schema2.0/加密回调有 SDK 的 sha256 签名校验；但旧版平铺格式
+      // 只能由 verificationToken 的 sha1 校验，没有任何已配凭据能验它 —— 保持不校验（已知局限，
+      // 拒绝会误伤加密后的旧版回调：SDK 解密后与平铺格式无法区分）。警告必须说清楚。
+      console.error(
+        "[feishu] ⚠️ 卡片回调 webhook 只配置了 encryptKey：schema2.0/加密回调有签名校验，"
+        + "但旧版平铺格式的回调仍不做校验（已知局限）。建议补配 verificationToken 覆盖两种格式。",
+      );
+      debugLog("feishu.card.webhook.partial_verify", { mode: "encryptKey-only", unprotected: "legacy-flat" });
     }
     const dispatcher = new lark.CardActionHandler({ verificationToken, encryptKey, loggerLevel: lark.LoggerLevel.error }, async (data: any) => {
+      // M1（PR #9 评审）：SDK 1.74 按 payload 形态路由校验——schema2.0/加密只走 encryptKey 的
+      // sha256 检查（未配时直接放行，且从不比对 header.token）。只配 verificationToken 时，
+      // 无签名的 schema2.0 回调会被 SDK 放过；这里补一道 header.token 比对
+      //（RequestHandle.parse 已把 header.token 平铺到 data.token），不等/缺失一律拒绝。
+      if (verificationToken && data && typeof data === "object" && "schema" in data) {
+        const token = typeof data.token === "string" ? data.token : "";
+        if (token !== verificationToken) {
+          debugLog("feishu.card.webhook.token_mismatch", { hasToken: Boolean(token) });
+          return undefined;
+        }
+      }
       let action;
       try {
         action = normalizeCardAction(data);
