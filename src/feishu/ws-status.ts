@@ -33,6 +33,24 @@ export function formatWsConnectionStatus(status: WsConnectionStatus | undefined)
   const parts = [STATE_LABELS[status.state] ?? status.state];
   if (status.reconnectAttempts > 0) parts.push(`重连次数 ${status.reconnectAttempts}`);
   if (status.lastConnectTime) parts.push(`上次连接 ${formatTime(status.lastConnectTime)}`);
-  if (status.nextConnectTime) parts.push(`下次重连 ${formatTime(status.nextConnectTime)}`);
+  // SDK 在重连成功/重试耗尽后不清 nextConnectTime：只在 reconnecting 态展示，
+  // 否则 connected/failed 态会带一个已过去的「下次重连」时间误导人。
+  if (status.nextConnectTime && status.state === "reconnecting") parts.push(`下次重连 ${formatTime(status.nextConnectTime)}`);
   return parts.join("，");
+}
+
+/**
+ * 进程内连接的状态栏判定：wsState 必须先于 isRunning 判断。
+ * 重连/初连中 running=true && wsFailed=false，isRunning 恒为 true，
+ * 先判 isRunning 会短路谎报「已连接」（PR #7 审查 M1 的顺序 bug）。
+ * 返回 undefined 表示进程内无结论，回落网关锁心跳。
+ */
+export function resolveInProcessStatus(
+  wsState: WsConnectionState | undefined,
+  running: boolean,
+): "connected" | "connecting" | "disconnected" | undefined {
+  if (wsState === "failed") return "disconnected";
+  if (wsState === "connecting" || wsState === "reconnecting") return "connecting";
+  if (running) return "connected";
+  return undefined;
 }

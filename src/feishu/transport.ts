@@ -223,7 +223,11 @@ export class FeishuTransport {
       clearInterval(this.groupAvatarTimer);
       this.groupAvatarTimer = undefined;
     }
-    try { await this.wsClient?.stop?.(); } catch {}
+    // SDK 的 WSClient 没有 stop()，只有 close({force})：清 ping/重连/liveness 定时器并失效重连循环。
+    // 旧写法 wsClient?.stop?.() 是静默 no-op，socket 与 ping 循环会继续活着。
+    try { this.wsClient?.close?.({ force: true }); } catch {}
+    // 置空：stop 后 getWsConnectionStatus() 不再返回旧 client 的「connected」快照。
+    this.wsClient = undefined;
     try { await this.cardActionWebhook?.stop(); } catch {}
     this.cardActionWebhook = undefined;
   }

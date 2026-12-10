@@ -6,8 +6,9 @@ import { applyRuntimeOverrides, getRuntimeOverrides, setRuntimeOverridesPath } f
 import type { CardActionMode, Domain, FeishuConfig, GroupPolicy, LearnApprovalConfig } from "./types.ts";
 
 /**
- * WS 握手超时默认值（毫秒）。不设时 SDK 的握手在 DNS/代理/NAT 卡死的路径上
- * 可能无限挂起；15s 足够覆盖正常跨国握手，超时后交给 SDK 重试循环。
+ * WS 握手超时默认值（毫秒）。只覆盖 WS open/error 握手阶段（不含 pullConnectConfig
+ * 的 HTTP 阶段）；不设时握手在代理/NAT 卡死的路径上可能无限挂起，
+ * 15s 足够覆盖正常跨国握手，超时后交给 SDK 重试循环。
  */
 export const DEFAULT_WS_HANDSHAKE_TIMEOUT_MS = 15_000;
 /**

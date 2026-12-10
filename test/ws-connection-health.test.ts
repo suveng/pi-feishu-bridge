@@ -5,14 +5,16 @@
  * 2. onError 终态失败后 isRunning() 不再假装「运行中」，onReady/onReconnected 恢复；
  * 3. getWsConnectionStatus() 透传 SDK 快照，未启动/异常时安全返回 undefined；
  * 4. /status 回复里带「连接」行（formatWsConnectionStatus + handler 集成）；
- * 5. config.pi.json / 环境变量对 wsHandshakeTimeoutMs / wsPingTimeoutSec 的解析与非法值兜底。
+ * 5. config.pi.json / 环境变量对 wsHandshakeTimeoutMs / wsPingTimeoutSec 的解析与非法值兜底；
+ * 6. 审查回归（M1/M2/L1）：状态栏判定顺序、stop 用 close({force}) 真关连接、
+ *    onReady 清终态失败标记、connected/failed 态不展示 stale nextConnectTime。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatWsConnectionStatus } from "../src/feishu/ws-status.ts";
+import { formatWsConnectionStatus, resolveInProcessStatus } from "../src/feishu/ws-status.ts";
 
 // ROOT_DIR 在 config.ts 加载时定死：先把数据目录指到临时目录再动态 import，
 // debugLog / 去重落盘都不碰真实工作区。
@@ -104,6 +106,42 @@ test("stop() 清掉终态失败标记，下次 start 不受上一轮失败影响
   assert.equal(t.wsFailed, false);
 });
 
+test("onError 之后 onReady 也能清掉终态失败标记（首连成功路径）", () => {
+  const t = makeTransport();
+  const params = t.buildWsClientParams(fakeLark, "d");
+  params.onError(new Error("terminal"));
+  assert.equal(t.isRunning(), false);
+  params.onReady();
+  assert.equal(t.isRunning(), true, "onReady 必须清 wsFailed，不能只靠 onReconnected");
+});
+
+test("stop() 用 close({force:true}) 真关 WSClient 并置空，不再返回旧 connected 快照", async () => {
+  const t = makeTransport();
+  const closes: unknown[] = [];
+  t.wsClient = {
+    close: (args: unknown) => { closes.push(args); },
+    getConnectionStatus: () => ({ state: "connected", reconnectAttempts: 0 }),
+  };
+  assert.equal(t.getWsConnectionStatus()?.state, "connected");
+  await t.stop();
+  assert.deepEqual(closes, [{ force: true }], "SDK 没有 stop()，必须调 close({force:true})");
+  assert.equal(t.wsClient, undefined);
+  assert.equal(t.getWsConnectionStatus(), undefined, "stop 后不得再返回旧 client 的 connected 快照");
+});
+
+test("状态栏判定顺序：wsState 先于 isRunning，重连中不得谎报已连接（M1）", () => {
+  // 重连/初连中 running=true && wsFailed=false，isRunning 恒 true：
+  // 若先判 isRunning 会短路返回 connected，这两条断言必红。
+  assert.equal(resolveInProcessStatus("reconnecting", true), "connecting");
+  assert.equal(resolveInProcessStatus("connecting", true), "connecting");
+  assert.equal(resolveInProcessStatus("failed", true), "disconnected");
+  assert.equal(resolveInProcessStatus("connected", true), "connected");
+  // 无 wsState 时回落 isRunning；两者都无结论时返回 undefined 交给网关锁
+  assert.equal(resolveInProcessStatus(undefined, true), "connected");
+  assert.equal(resolveInProcessStatus(undefined, false), undefined);
+  assert.equal(resolveInProcessStatus("idle", false), undefined);
+});
+
 test("getWsConnectionStatus：透传 SDK 快照；未启动/抛错时返回 undefined", () => {
   const t = makeTransport();
   assert.equal(t.getWsConnectionStatus(), undefined);
@@ -134,6 +172,17 @@ test("formatWsConnectionStatus：状态中文化，重连次数/时间点按需�
   const clean = formatWsConnectionStatus({ state: "connected", reconnectAttempts: 0, lastConnectTime: 1700000000000 });
   assert.doesNotMatch(clean, /重连次数/);
   assert.doesNotMatch(clean, /下次重连/);
+});
+
+test("connected/failed 态带 stale nextConnectTime 时不展示「下次重连」（L1）", () => {
+  // SDK 重连成功/重试耗尽后不清 nextConnectTime：只有 reconnecting 态才该渲染它
+  const stale = 1700000030000;
+  const connected = formatWsConnectionStatus({ state: "connected", reconnectAttempts: 0, lastConnectTime: 1700000000000, nextConnectTime: stale });
+  assert.doesNotMatch(connected, /下次重连/);
+  const failed = formatWsConnectionStatus({ state: "failed", reconnectAttempts: 5, nextConnectTime: stale });
+  assert.doesNotMatch(failed, /下次重连/);
+  const reconnecting = formatWsConnectionStatus({ state: "reconnecting", reconnectAttempts: 2, nextConnectTime: stale });
+  assert.match(reconnecting, /下次重连/);
 });
 
 test("/status 回复带「连接」行（handler 集成，假 transport/会话）", async () => {

@@ -34,6 +34,7 @@ import {
   setRuntimeConfig,
 } from "../../feishu/runtime-config.ts";
 import { BotUnavailableError, FeishuTransport } from "../../feishu/transport.ts";
+import { resolveInProcessStatus } from "../../feishu/ws-status.ts";
 import { withBackoffRetry } from "../../feishu/retry.ts";
 import type { FeishuConfig, FeishuStatus } from "../../feishu/types.ts";
 import { createCardActionHandler } from "../../feishu/card-actions.ts";
@@ -332,7 +333,13 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
   /** 单实例一行状态：本进程连接优先，其次网关锁（= detached daemon 的心跳）。 */
   function instanceStateBrief(dir: string, cfg: ReturnType<typeof readInstanceConfig>) {
     if (!cfg) return { icon: "○", text: "未配置" };
-    if (dir === currentInstanceDir() && transport?.isRunning()) return { icon: "●", text: "已连接(进程内)" };
+    if (dir === currentInstanceDir() && transport) {
+      // wsState 先于 isRunning：重连中 isRunning 恒 true，先判会谎报「已连接」（M1）
+      const state = resolveInProcessStatus(transport.getWsConnectionStatus?.()?.state, transport.isRunning());
+      if (state === "connected") return { icon: "●", text: "已连接(进程内)" };
+      if (state === "connecting") return { icon: "◐", text: "连接中(进程内)" };
+      if (state === "disconnected") return { icon: "○", text: "已断开(进程内)" };
+    }
     const owner = readGatewayOwner(cfg.appId);
     if (!owner) return { icon: "○", text: "未运行" };
     if (owner.status === "connected") return { icon: "●", text: `已连接(daemon ${owner.pid})` };
@@ -372,19 +379,15 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
       setStatusText(`${brand}: 连接属于其他工作区 / Owned by ${foreignWorkspaceOwner}`);
       return;
     }
-    if (transport?.isRunning()) {
-      setStatusText(statusText(brand, "connected"));
-      return;
-    }
-    // 进程内连接优先于网关锁：WS 终态失败/重连中时，锁心跳可能还写着 connected，
-    // 用 transport 的真实状态兜底，避免状态栏谎报「已连接」。
-    const wsState = transport?.getWsConnectionStatus?.()?.state;
-    if (wsState === "failed") {
-      setStatusText(statusText(brand, "disconnected"));
-      return;
-    }
-    if (wsState === "connecting" || wsState === "reconnecting") {
-      setStatusText(statusText(brand, "connecting"));
+    // 进程内连接优先于网关锁：wsState 必须先于 isRunning() 判断——重连/初连中
+    // running=true && wsFailed=false，isRunning 恒 true，先判它会短路谎报「已连接」（M1）。
+    // 锁心跳可能还写着 connected，用 transport 的真实状态兜底。
+    const inProcess = resolveInProcessStatus(
+      transport?.getWsConnectionStatus?.()?.state,
+      Boolean(transport?.isRunning()),
+    );
+    if (inProcess) {
+      setStatusText(statusText(brand, inProcess));
       return;
     }
     const owner = currentGatewayOwner();
@@ -427,7 +430,8 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
       updateStatus("connected");
       return "already";
     }
-    // 终态失败后重建：先停掉旧 transport（它的头像同步定时器还活着），避免新旧两份定时器叠加。
+    // 终态失败后重建：先 stop 旧 transport——close({force}) 真关 WS 并清 ping/重连定时器，
+    // 头像同步定时器也一并清掉，避免旧连接残留与新两份定时器叠加。
     if (transport) {
       await transport.stop();
       transport = undefined;
