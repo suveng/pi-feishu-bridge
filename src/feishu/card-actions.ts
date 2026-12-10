@@ -108,9 +108,12 @@ export function createCardActionHandler(
         return;
       }
       if (releaseAction.op === "versions") {
-        await transport.updateCard(
+        // 面板卡是 CardKit schema 2.0，im.message.patch 整张换会被飞书拒（400/200830）：
+        // 版本清单按新消息发出去，面板卡原地不动（refreshCard 内部判定）。
+        await transport.refreshCard(
           action.messageId,
           buildVersionsCard({ rows: buildVersionRows(root), cwd: releaseAction.cwd, poolRoot: root }),
+          action.chatId,
         );
         return;
       }

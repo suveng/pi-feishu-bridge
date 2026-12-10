@@ -114,30 +114,33 @@ export async function submitArgForm(input: {
             operatorOpenId: action.operatorOpenId,
             operatorName: requesterName,
           });
-    // 面板模式：先把卡刷成「处理中」，跑完再 patch 回同一张卡。
+    // 面板模式：先把卡刷成「处理中」，跑完再回结果。
     // 关任务集要翻目录、可能翻页找播报群，等它完成会顶到飞书回调超时。
+    // 面板卡是 schema 2.0：结果卡不能拿 im.message.patch 改它（400/200830），走 refreshCard。
     if (panelRoot) {
       void runClose()
         .then((text) =>
-          transport.updateCard(
+          transport.refreshCard(
             action.messageId,
             renderPoolPanel(panelRoot, {
               page: panelPage,
               cwd: formCwd,
               view: { title: `任务集 ${collection} 关闭结果`, content: text },
             }),
+            action.chatId,
           ),
         )
         .catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
           debugLog("feishu.release.arg_form_complete_failed", { collection, error: message });
-          return transport.updateCard(
+          return transport.refreshCard(
             action.messageId,
             renderPoolPanel(panelRoot, {
               page: panelPage,
               cwd: formCwd,
               notice: { level: "error", content: `关闭任务集 ${collection} 失败：${message}` },
             }),
+            action.chatId,
           );
         });
       debugLog("feishu.release.arg_form_complete", { collection, panel: true });
@@ -146,7 +149,7 @@ export async function submitArgForm(input: {
         cwd: formCwd,
         notice: {
           level: "info",
-          content: `正在关闭任务集 ${collection}，完成后结果刷新在这张卡片里，并播报到运营群。`,
+          content: `正在关闭任务集 ${collection}，完成后结果会发在这一条卡片下面，并播报到运营群。`,
         },
       });
     }
@@ -231,13 +234,14 @@ export async function submitArgForm(input: {
       void run()
         .catch(onError)
         .then((lines) =>
-          transport.updateCard(
+          transport.refreshCard(
             action.messageId,
             renderPoolPanel(panelRoot, {
               page: panelPage,
               cwd: formCwd,
               view: { title: "执行结果", content: lines.join("\n") },
             }),
+            action.chatId,
           ),
         )
         // 卡片可能已过期、open_id 可能失效：回执本身失败不能再让整条链抛成未处理拒绝（会带崩 daemon）
@@ -246,7 +250,7 @@ export async function submitArgForm(input: {
       return renderPoolPanel(panelRoot, {
         page: panelPage,
         cwd: formCwd,
-        notice: { level: "info", content: `${busy}，完成后结果刷新在这张卡片里。` },
+        notice: { level: "info", content: `${busy}，完成后结果会发在这一条卡片下面。` },
       });
     }
     await transport.sendText(action.chatId, `${busy}，完成后会在这里回执。`);

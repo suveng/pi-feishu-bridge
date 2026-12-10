@@ -126,29 +126,33 @@ export async function handlePoolCardCallback(input: {
       const cwd = process.cwd();
       const root = poolRootOf(cwd);
       if (!root) return undefined;
+      // 面板卡是 CardKit schema 2.0，跑完后不能拿 im.message.patch 改它（会 400/200830）：
+      // refreshCard 有 chatId 就新发一条结果卡。
       void syncFeedbackToPool(transport, cwd, root)
         .then((text) =>
-          transport.updateCard(
+          transport.refreshCard(
             action.messageId,
             renderPoolPanel(root, { page: "tasks", cwd, view: { title: "同步结果", content: text } }),
+            action.chatId,
           ),
         )
         .catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
           debugLog("feishu.pool.sync_failed", { error: message });
-          return transport.updateCard(
+          return transport.refreshCard(
             action.messageId,
             renderPoolPanel(root, {
               page: "tasks",
               cwd,
               notice: { level: "error", content: `同步失败：${message}` },
             }),
+            action.chatId,
           );
         });
       return renderPoolPanel(root, {
         page: "tasks",
         cwd,
-        notice: { level: "info", content: "正在从 feedback 多维表格拉新问题，完成后结果会刷新在这张卡片里。" },
+        notice: { level: "info", content: "正在从 feedback 多维表格拉新问题，完成后结果会发在这一条卡片下面。" },
       });
     }
 
