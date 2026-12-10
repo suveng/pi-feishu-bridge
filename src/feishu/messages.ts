@@ -12,6 +12,7 @@ export type BotCommand =
   | { name: "stop" }
   | { name: "workspace"; path?: string }
   | { name: "status" }
+  | { name: "mcp" }
   | { name: "commands" }
   | { name: "delivery" }
   | { name: "sched"; args: string }
@@ -200,6 +201,7 @@ export function parseBotCommand(text: string): BotCommand | undefined {
   if (normalized === "/thinking") return { name: "thinking" };
   if (normalized === "/stop") return { name: "stop" };
   if (normalized === "/status") return { name: "status" };
+  if (normalized === "/mcp") return { name: "mcp" };
   if (normalized === "/commands") return { name: "commands" };
   if (normalized === "/delivery") return { name: "delivery" };
   // /sched：定时任务管理面板；后面可以带子命令或「时间 | 任务内容」一句话建任务
@@ -246,6 +248,7 @@ export function getCommandList(): string {
     "/thinking — 调整当前会话的思考强度",
     "/workspace [path] — 切换工作区",
     "/status — 查看当前模型、思考强度、目录和状态",
+    "/mcp — 查看 MCP 配置与连通状态",
     "/stop — 停止当前生成",
     "/delivery — 设置「正在生成时又收到新消息」怎么处理（排队 / 立即打断，仅私聊）",
     "/sched — 定时任务：到点让 Pi 跑一轮并把结果发回会话（面板 / 新建 / 一句话建任务）",

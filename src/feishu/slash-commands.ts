@@ -37,6 +37,7 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "thinking", zh: "调整思考强度", en: "Adjust thinking level" },
   { command: "workspace", zh: "切换工作区（后接绝对路径）", en: "Switch workspace (absolute path)" },
   { command: "status", zh: "查看会话状态", en: "Show session status" },
+  { command: "mcp", zh: "查看 MCP 配置与连通状态", en: "Check MCP config and connectivity" },
   { command: "stop", zh: "停止当前生成", en: "Stop the current reply" },
   { command: "config", zh: "查看或修改运行时配置（仅私聊）", en: "View or update runtime config (private chat only)" },
   { command: "commands", zh: "显示全部命令", en: "List all commands" },

@@ -8,6 +8,7 @@ import { guardNearDuplicate, isDuplicateContent } from "./dedupe-guard.ts";
 import { dispatchPoolIntent } from "./pool-intent-dispatch.ts";
 import { loadConfig } from "./config.ts";
 import { handleConfigCommand } from "./config-command.ts";
+import { buildMcpStatusReport } from "./mcp-status.ts";
 import { conversationKey, conversationLabel, buildPromptWithQuote, buildRequesterMarker, getCommandList, normalizeForDedupe, parseBotCommand, parseMessageInput, pruneRecentMap, stripRerunMarker, textSimilarity, NEAR_DUPLICATE_THRESHOLD } from "./messages.ts";
 import { buildPrompt } from "./message-prompt.ts";
 import { resolveUserName } from "./user-name.ts";
@@ -469,6 +470,13 @@ export class FeishuMessageHandler {
         return true;
       }
       await schedule.handleCommand(msg, command.args);
+      return true;
+    }
+
+    if (command.name === "mcp") {
+      const workspaceCwd = this.hooks.getStatus?.(key)?.workspace;
+      const report = await buildMcpStatusReport(workspaceCwd);
+      await transport.replyText(msg.messageId, report);
       return true;
     }
 
