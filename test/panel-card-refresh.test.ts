@@ -7,7 +7,9 @@
  *    飞书不报错但客户端只显示「请升级至最新版本客户端」，用户以为点了没反应。
  *
  * 判据（黄智样 2026-12-10 定的交互）：点任何发布相关按钮，都要在**原来那条面板消息**里
- * 原地换内容，不另开一条新消息。因此：三张发布卡必须是 schema 2.0，且回调走 updateCard。
+ * 原地换内容，不另开一条新消息。而「原地换内容」的唯一可靠做法是**把新卡作为回调响应返回**：
+ * 交互期间调 im.message.patch 会返回 code 0 但卡片不落地（2026-12-10 实测，用户看到「点了没反应」）。
+ * 因此：三张发布卡必须是 schema 2.0，且 handler 直接 return 新卡、不调 updateCard。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -66,20 +68,22 @@ function fakeTransport() {
 
 test("TC-POOL-187 点「任务集清单与发版审查」在原面板消息里原地换内容，且新内容是 schema 2.0", async () => {
   const { cwd } = makeWorkspace();
-  const { transport, calls, patched, created } = fakeTransport();
+  const { transport, calls, created } = fakeTransport();
   const handler = createCardActionHandler({} as ConversationRuntime, () => transport, undefined, () => undefined);
 
-  await handler({
+  const result = await handler({
     chatId: "oc_me",
     operatorOpenId: "ou_boss",
     messageId: "om_panel",
     value: { op: "versions", cwd },
   } as any);
 
-  assert.deepEqual(calls, ["updateCard"], "只许在原来那条消息上 patch，不另开新面板");
+  assert.ok(result && typeof result === "object", "回调响应要把新卡直接带回去（原地刷新唯一可靠通道）");
+  assert.deepEqual(calls, [], "交互期间 patch 会被飞书丢弃，一条都不许发");
   assert.equal(created.length, 0, "不许新发消息");
-  assert.equal((patched[0] as any).schema, "2.0", "1.0 内容 patch 到 2.0 面板卡会被飞书 200830 拒掉");
-  assert.match(JSON.stringify(patched[0]), /1\.0/, "卡里要能看到任务集清单内容");
+  const card = result as any;
+  assert.equal(card.schema, "2.0", "1.0 内容 patch 到 2.0 面板卡会被飞书 200830 拒掉");
+  assert.match(JSON.stringify(card), /1\.0/, "卡里要能看到任务集清单内容");
 });
 
 test("TC-POOL-188 面板切页只回卡片（回调响应原地刷新），不打任何 patch", async () => {
@@ -100,19 +104,20 @@ test("TC-POOL-188 面板切页只回卡片（回调响应原地刷新），不�
 
 test("TC-POOL-191 点「发版审查」也在原消息里换成 2.0 勾选卡，不新开消息", async () => {
   const { cwd } = makeWorkspace();
-  const { transport, calls, patched, created } = fakeTransport();
+  const { transport, calls, created } = fakeTransport();
   const handler = createCardActionHandler({} as ConversationRuntime, () => transport, undefined, () => undefined);
 
-  await handler({
+  const result = await handler({
     chatId: "oc_me",
     operatorOpenId: "ou_boss",
     messageId: "om_versions",
     value: { op: "review-start-card", version: "1.0", cwd },
   } as any);
 
-  assert.deepEqual(calls, ["updateCard"], "勾选卡要原地替换清单卡，不另开一条");
+  assert.ok(result && typeof result === "object", "勾选卡要作为回调响应返回，飞书会就地替换原卡");
+  assert.deepEqual(calls, [], "回卡片即原地刷新，不许再调 createCard / updateCard");
   assert.equal(created.length, 0);
-  const card = patched[0] as any;
+  const card = result as any;
   assert.equal(card.schema, "2.0", "含 form / multi_select_static 的卡必须是 2.0，否则客户端显示「请升级客户端」");
   assert.ok(
     JSON.stringify(card).includes("multi_select_static"),

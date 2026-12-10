@@ -104,15 +104,11 @@ export function createCardActionHandler(
 
     // 版本发布面板：看版本 → 发版审查（勾口径）/ 完成版本。卡片自带 cwd，全部按它操作。
     if (isReviewStartCardValue(action.value)) {
-      if (!transport) return;
       // 点「发版审查」只是换一张勾选卡，不建群、不跑任务。
-      // 原地 patch 的前提是两边 schema 一致：三张发布卡（清单 / 勾选 / 完成确认）都是 2.0，
-      // 与任务池面板卡同 schema，所以直接在「全部任务」那一条消息里换内容（黄智样 2026-12-10）。
-      await transport.updateCard(
-        action.messageId,
-        buildReviewPickCard({ version: action.value.version, cwd: action.value.cwd }),
-      );
-      return;
+      // 换卡必须走「回调响应直接返回新卡」这条路，**不能**在回调里调 im.message.patch：
+      // 用户点击产生的交互期间，飞书会丢弃这次 patch（返回 code 0 但卡片内容不落地，
+      // 2026-12-10 实测：同一张卡连点两次仍然停在原内容），用户看到的就是「点了没反应」。
+      return buildReviewPickCard({ version: action.value.version, cwd: action.value.cwd });
     }
     let releaseAction = parseReleaseActionValue(action.value);
     // 2.0 勾选卡的提交按钮：behaviors 里的 value 会被整块丢掉（与 arg-form 2026-12-10 实测同一个坑），
@@ -128,13 +124,9 @@ export function createCardActionHandler(
         return;
       }
       if (releaseAction.op === "versions") {
-        // 版本清单卡同样是 schema 2.0：与面板卡同 schema，可以原地 patch 换掉整张内容，
-        // 用户看到的就是「在全部任务那一页里直接长出新内容」（黄智样 2026-12-10 要求）。
-        await transport.updateCard(
-          action.messageId,
-          buildVersionsCard({ rows: buildVersionRows(root), cwd: releaseAction.cwd, poolRoot: root }),
-        );
-        return;
+        // 用户要求「在全部任务那一页里直接长出新内容」（黄智样 2026-12-10），
+        // 但换卡只能靠回调响应返回新卡：交互期间 im.message.patch 会被飞书丢弃（见本文件上方说明）。
+        return buildVersionsCard({ rows: buildVersionRows(root), cwd: releaseAction.cwd, poolRoot: root });
       }
       if (releaseAction.op === "review-start") {
         // 飞书卡片做不到「不勾就禁用提交」，只能提交后拒绝并说清（用户 2026-12-02 拍板）
@@ -169,17 +161,14 @@ export function createCardActionHandler(
       const version = releaseAction.version;
       const check = canCompleteVersion(root, version);
       if (releaseAction.op === "complete") {
-        await transport.updateCard(
-          action.messageId,
-          buildCompleteCard({
-            version,
-            cwd: releaseAction.cwd,
-            total: check.result.tasks.length,
-            canComplete: check.ok,
-            blockers: completionBlockers(root, version),
-          }),
-        );
-        return;
+        // 同上：交互期间只能用回调响应换卡，patch 会被丢弃。
+        return buildCompleteCard({
+          version,
+          cwd: releaseAction.cwd,
+          total: check.result.tasks.length,
+          canComplete: check.ok,
+          blockers: completionBlockers(root, version),
+        });
       }
       // complete-confirm：判据交给 completeVersion 自己再算一遍（卡片可能挂了几分钟，期间状态会变），
       // 回执文案也用它算出来的原因，避免「还有需求没发生产」掩盖「未归属待发布 / 空版本」这两种真实原因
