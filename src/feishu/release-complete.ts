@@ -22,7 +22,7 @@ import {
   versionTasks,
   type ReleaseTask,
 } from "./release-tasks.ts";
-import { closeCollection, findCollection } from "./collections.ts";
+import { TEMPORARY_COLLECTION_NAME, closeCollection, findCollection } from "./collections.ts";
 import type { FeishuTransport } from "./transport.ts";
 import { closeVersion, findVersion } from "./versions.ts";
 
@@ -474,15 +474,20 @@ export async function completeCollectionWithNotice(input: {
 
 export function formatCompleteCollectionReply(result: CompleteCollectionResult, collection: string): string {
   const head = `任务集「${collection}」`;
+  // 预置「临时任务集」不建群（见 Skill feishu-collab §2.7），找不到播报群是设计如此，不是失败
+  const noGroupByDesign = collection.trim() === TEMPORARY_COLLECTION_NAME;
   if (result.already) {
     if (result.announceError) {
+      if (noGroupByDesign) return `${head} 已经是关闭状态（临时任务集不建群，无播报需要）。`;
       return `${head} 已经是关闭状态；这次补发播报仍然失败：${result.announceError}\n把机器人拉进群后再点一次关闭。`;
     }
     return `${head} 已经是关闭状态，已补发一次播报。`;
   }
   if (result.ok) {
     const tail = result.announceError
-      ? `\n⚠️ 播报没发出去：${result.announceError}\n任务集已关闭，可稍后重试播报。`
+      ? noGroupByDesign
+        ? "\n临时任务集不建群，已直接关闭（无播报）。"
+        : `\n⚠️ 播报没发出去：${result.announceError}\n任务集已关闭，可稍后重试播报。`
       : "\n已在【运营&项目沟通群】@所有人 播报。";
     return `${head} 已关闭（${result.total ?? 0} 个需求全部上线）${tail}`;
   }

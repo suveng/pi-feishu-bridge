@@ -80,7 +80,7 @@ test("TC-F-RELEASE-002-18 归属两条口径：version 归一 + 版本池任务�
   assert.deepEqual(
     result.unassigned.map((t) => t.id).sort(),
     ["R-D", "R-E", "R-F", "R-G"],
-    "④别的版本 ⑤无归属 ⑥临时池集 ⑦形态不符集：都算未归属",
+    "④别的版本 ⑤无归属 ⑥归在测试集 ⑦归在 v1.3：对这个版本而言都算未归属（全局未归属另算，见 unassignedTasks）",
   );
   assert.deepEqual(result.unassignedCounts, { 测试中: 1, 待发布: 3 }, "未归属按阶段计数（单版本明细）；面板顶部「还有 N 条没归到版本」必须用 unassignedSummary，别拿它逐版本累加");
   assert.equal(normalizeVersion(" V1.3.6 "), "1.3.6", "归一要去空白与大小写 v");
@@ -92,9 +92,10 @@ test("TC-F-RELEASE-002-19 完成判据：有未发生产就不能完成，全部
   assert.equal(blocked.ok, false, "R-A/R-B/R-C 还没发生产 → 不能完成");
   assert.deepEqual(
     blocked.blockers.map((t) => t.id).sort(),
-    ["R-A", "R-B", "R-C", "R-F", "R-G"],
+    ["R-A", "R-B", "R-C"],
     // R-D 是 1.4.0 的待发布：属于别的版本，不该把 1.3.6 挡死（旧口径会，属 bug）
-    "阻塞 = 版本内未发生产（A/B/C） + 悬空的待发布（F/G 谁都不归，却确实等着发）",
+    // R-F / R-G 归在「测试集」「v1.3」里：2026-12-10 起非版本号形态的集也参与发版，
+    // 它们由自己那一行追踪，不再算「悬空待发布」（只有全局未归属才阻塞）
   );
   assert.deepEqual(notReleased(blocked.result).map((t) => t.id).sort(), ["R-A", "R-B", "R-C"]);
 

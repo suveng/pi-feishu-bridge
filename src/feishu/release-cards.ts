@@ -16,7 +16,7 @@ import {
   type CompletionBlocker,
 } from "./release-tasks.ts";
 import { REVIEW_KINDS, type ReviewKind } from "./release-review.ts";
-import { readVersions, type VersionRecord } from "./versions.ts";
+import { readCollections, type CollectionRecord } from "./collections.ts";
 
 /** 版本列表里一屏最多显示多少个版本（超出的用 /version-list 看） */
 export const MAX_CARD_VERSION_ROWS = 10;
@@ -59,7 +59,8 @@ function button(label: string, value: object, type: "default" | "primary" | "dan
 }
 
 export type VersionRow = {
-  record: VersionRecord;
+  /** 现在行 = 一个任务集（含预置「临时任务集」），不再只认版本号形态的集名 */
+  record: CollectionRecord;
   /** 版本内需求数（含已发生产） */
   total: number;
   /** 还没发生产的条数（只含版本内需求） */
@@ -71,14 +72,17 @@ export type VersionRow = {
 };
 
 /**
- * 从池根算出面板要显示的版本行。
- * 已关闭的版本不再显示按钮，但保留在列表里 —— 用户要知道「这个版本关过了、谁关的」。
+ * 从池根算出面板要显示的行：看的是**任务集清单**，不是旧的 `版本.json`。
  *
- * 判据必须用 `canCompleteVersion`：只数版本内 `pending` 会把「未归属却停在待发布」的需求
- * 和「空版本」都放过去，用户点了才知道不行。
+ * 2026-12-10 黄智样：发版审查与完成版本都要支持「临时任务集」。读 `版本.json` 的话
+ * 临时任务集根本不在列表里，用户永远点不进去。已关闭的集不再显示按钮，但保留在列表里 ——
+ * 用户要知道「这个集关过了、谁关的」。
+ *
+ * 判据必须用 `canCompleteVersion`：只数 `pending` 会把「未归属却停在待发布」的需求
+ * 和「空集」都放过去，用户点了才知道不行。
  */
 export function buildVersionRows(poolRoot: string): VersionRow[] {
-  return readVersions(poolRoot).map((record) => {
+  return readCollections(poolRoot).map((record) => {
     const check = canCompleteVersion(poolRoot, record.name);
     return {
       record,

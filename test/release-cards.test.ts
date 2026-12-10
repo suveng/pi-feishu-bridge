@@ -11,6 +11,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCompleteCard, buildReviewPickCard, buildVersionRows, buildVersionsCard } from "../src/feishu/release-cards.ts";
+import { formatCompleteCollectionReply } from "../src/feishu/release-complete.ts";
+import { readArgFormData } from "../src/feishu/pool-panel-actions.ts";
 import { createCardActionHandler } from "../src/feishu/card-actions.ts";
 import { poolRootOf, runPoolCommand } from "../src/feishu/requirement-pool.ts";
 import type { FeishuTransport } from "../src/feishu/transport.ts";
@@ -59,10 +61,11 @@ function buttons(card: any): Array<{ text: string; value: Record<string, unknown
 test("TC-F-RELEASE-002-30/31 版本列表：进行中显示进度与「发版审查」，全部上线才出现「完成版本」", async () => {
   const { cwd, root } = makeWorkspace();
   writeFileSync(
-    join(root, "版本.json"),
+    // 2026-12-10 起发版清单读的是任务集清单（不再读已退役的 版本.json）
+    join(root, "任务集.json"),
     JSON.stringify([
-      { name: "1.0", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" },
-      { name: "0.9", state: "进行中", created_at: "2026-11-01T00:00:00.000Z" },
+      { name: "1.0", state: "活跃", created_at: "2026-12-01T00:00:00.000Z" },
+      { name: "0.9", state: "活跃", created_at: "2026-11-01T00:00:00.000Z" },
       { name: "0.8", state: "已关闭", created_at: "2026-10-01T00:00:00.000Z", closed_at: "2026-10-20T00:00:00.000Z", closed_by_name: "黄智样" },
     ]),
     "utf8",
@@ -116,10 +119,10 @@ test("TC-F-RELEASE-002-31 勾选卡：七套口径可多选（不预选），提
 test("TC-F-RELEASE-002-31 版本行：判据用 canCompleteVersion，且顶部报未归属条数", async () => {
   const { cwd, root } = makeWorkspace();
   writeFileSync(
-    join(root, "版本.json"),
+    join(root, "任务集.json"),
     JSON.stringify([
-      { name: "1.3.6", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" },
-      { name: "1.4.0", state: "进行中", created_at: "2026-12-01T00:00:00.000Z" },
+      { name: "1.3.6", state: "活跃", created_at: "2026-12-01T00:00:00.000Z" },
+      { name: "1.4.0", state: "活跃", created_at: "2026-12-01T00:00:00.000Z" },
     ]),
     "utf8",
   );
@@ -316,4 +319,47 @@ test("TC-F-RELEASE-002-45 补归属拒绝两类：已上线需求、已关闭版
   const closedReply = runPoolCommand(cwd, { kind: "push", ids: ["R-NEW"], version: "0.8" }, "黄智样", "ou_boss");
   assert.match(closedReply, /关闭/);
   assert.doesNotMatch(readFileSync(join(root, "待发布", "R-NEW", "manifest.json"), "utf8"), /"version":\s*"0\.8"/);
+});
+
+test("TC-POOL-189 发版清单含「临时任务集」：不再按版本号形态过滤，成员计得进 total", async () => {
+  const { root } = makeWorkspace();
+  writeFileSync(
+    join(root, "任务集.json"),
+    JSON.stringify([
+      { name: "1.3.7", state: "活跃", created_at: "2026-12-01T00:00:00.000Z" },
+      { name: "临时任务集", state: "活跃", created_at: "2026-12-01T00:00:00.000Z" },
+    ]),
+    "utf8",
+  );
+  addNeed(root, "待发布", "R-TMP", { collection: "临时任务集" });
+
+  const rows = buildVersionRows(root);
+  assert.deepEqual(
+    rows.map((row) => [row.record.name, row.total, row.pending]),
+    [
+      ["1.3.7", 0, 0],
+      ["临时任务集", 1, 1],
+    ],
+    "临时任务集要出现在清单里，且按 collection 归属算得出成员数（过滤版本号形态时 total 恒为 0）",
+  );
+  const tmp = rows.find((row) => row.record.name === "临时任务集");
+  assert.equal(tmp!.canComplete, false, "成员还没上线，「完成版本」不能放行");
+
+  // 「完成版本」表单的下拉本来就来自任务集清单，临时任务集必须能选到
+  const data = readArgFormData(root);
+  assert.ok(data.collections.some((item) => item.name === "临时任务集"), "完成版本下拉要能选临时任务集");
+});
+
+test("TC-POOL-190 临时任务集不建群：关闭回复不把「找不到播报群」当失败", async () => {
+  const done = formatCompleteCollectionReply(
+    { ok: true, total: 3, announceError: "找不到运营&项目沟通群" } as any,
+    "临时任务集",
+  );
+  assert.match(done, /已关闭/);
+  assert.match(done, /临时任务集不建群/, "无群播报是设计如此，不能提示失败");
+  assert.doesNotMatch(done, /⚠️/, "不许再让用户以为播报失败要重试");
+
+  // 普通版本集仍按原口径报警（回归保护：别把这条兜底扩散到所有集）
+  const normal = formatCompleteCollectionReply({ ok: true, total: 3, announceError: "找不到群" } as any, "1.3.7");
+  assert.match(normal, /⚠️ 播报没发出去/);
 });

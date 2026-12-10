@@ -2,7 +2,8 @@
  * 版本任务清单：把「这个版本有哪些需求」从各阶段目录现算出来（发版审查 / 版本完结的唯一数据源）。
  *
  * 口径（见 知识库/需求池/开发中/R-20261202-发版审查与版本完结/02-设计-4.md §2.1）：
- * - 归属两条：manifest 的 `version`（归一去掉 `v` 后相等），或 `collection` 命中版本号形态的**版本池**任务集；
+ * - 归属两条：manifest 的 `version`（归一去掉 `v` 后相等），或 `collection` 命中**任意已登记任务集**
+ *   （2026-12-10 起不再限定版本号形态 —— 发版审查与完成版本要支持预置的「临时任务集」）；
  * - 存量的 `待发布/` 6 条与 `已发生产/` 500+ 条都没有 `version`，所以未归属只统计「未上线四阶段」，
  *   已发生产不计入 —— 否则计数永远不为 0，提示全成噪音；
  * - `已发生产` 只在 `STAGE_ORDER` 里出现，**不进** `REQUIREMENT_STATUS_DIRS`
@@ -14,7 +15,6 @@ import { readCollections } from "./collections.ts";
 import { debugLog } from "./debug.ts";
 import { PLANNING_STAGE_DIR } from "./pool-types.ts";
 import { REQUIREMENT_STATUS_DIRS } from "./requirement-list.ts";
-import { isVersionCollection } from "./collection-version.ts";
 
 /** 未上线四阶段（`REQUIREMENT_STATUS_DIRS` 的别名，语义上强调「还没发」） */
 export const ACTIVE_STAGE_DIRS = REQUIREMENT_STATUS_DIRS;
@@ -95,11 +95,14 @@ export function readReleaseTasks(poolRoot: string): ReleaseTask[] {
   return out;
 }
 
-/** 名字是版本号形态的任务集（原样返回，成员校验要用原始集名；任务集已不属于池，不再按池筛选） */
+/**
+ * 参与发版的任务集名（原样返回，成员校验要用原始集名；任务集已不属于池，不再按池筛选）。
+ *
+ * 2026-12-10 黄智样：发版审查与完成版本都要支持「临时任务集」，所以**不再按版本号形态过滤** ——
+ * 过滤掉的话临时任务集里的需求永远算不进版本口径（`total` 恒为 0、完成按钮永远是灰的）。
+ */
 export function versionCollectionNames(poolRoot: string): string[] {
-  return readCollections(poolRoot)
-    .filter((c) => isVersionCollection(c.name))
-    .map((c) => c.name);
+  return readCollections(poolRoot).map((c) => c.name);
 }
 
 export type VersionTasksResult = {
