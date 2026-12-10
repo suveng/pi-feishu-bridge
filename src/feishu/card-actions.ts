@@ -111,10 +111,16 @@ export function createCardActionHandler(
       return buildReviewPickCard({ version: action.value.version, cwd: action.value.cwd });
     }
     let releaseAction = parseReleaseActionValue(action.value);
-    // 2.0 勾选卡的提交按钮：behaviors 里的 value 会被整块丢掉（与 arg-form 2026-12-10 实测同一个坑），
-    // 只剩按钮 name 与表单值。这里回读卡片标题把版本捞回来，否则用户看到的就是「点了没反应」。
-    if (!releaseAction && action.name === REVIEW_SUBMIT_BUTTON_NAME && transport) {
-      releaseAction = await recoverReviewSubmitAction({ action, transport });
+    // 勾选卡提交按钮的两种病要一起治：
+    // ① 2.0 表单提交时 behaviors 里的 value 可能被整块丢掉（2026-12-10 实测），只剩按钮 name 与表单值；
+    // ② 即使 value 没丢，我们写进去的也只有 version/cwd —— **用户勾了哪几套只存在于 formValue 里**，
+    //    早先直接信 value.kinds 会出现「勾了也提示至少勾一套」。所以 name 对得上就一律校正。
+    if (action.name === REVIEW_SUBMIT_BUTTON_NAME && transport) {
+      if (!releaseAction) {
+        releaseAction = await recoverReviewSubmitAction({ action, transport });
+      } else if (releaseAction.op === "review-start") {
+        releaseAction = { ...releaseAction, kinds: kindsFromFormValue(action.formValue) };
+      }
     }
     if (releaseAction) {
       if (!transport) return;
@@ -414,11 +420,17 @@ function parseCopyMarkdownActionValue(value: unknown): { copySourceId: string } 
   return { copySourceId: raw.copySourceId };
 }
 
+/** 读消息正文的 URL。`card_msg_content_type=user_card_content` 决定拿到的是 2.0 完整卡
+ * （有 header.title.content）还是飞书降级出的 1.0 视图（只有顶层 title），兜底解版本依赖它。 */
+export function messageContentUrl(messageId: string): string {
+  return `/open-apis/im/v1/messages/${messageId}?card_msg_content_type=user_card_content`;
+}
+
 /** 读一条已发出的消息正文（GET /open-apis/im/v1/messages/<id>），失败只记日志返回 undefined */
 async function readMessageContent(transport: FeishuTransport, messageId: string): Promise<string | undefined> {
   try {
     const res = await transport.requestApi<{ data?: { items?: Array<{ body?: { content?: string } }> } }>({
-      url: `/open-apis/im/v1/messages/${messageId}`,
+      url: messageContentUrl(messageId),
       method: "GET",
     });
     return res?.data?.items?.[0]?.body?.content;
@@ -426,6 +438,12 @@ async function readMessageContent(transport: FeishuTransport, messageId: string)
     debugLog("feishu.review_pick.read_message_failed", { messageId, error: String(error) });
     return undefined;
   }
+}
+
+/** 从表单提交值里取勾选的审查口径（未知 key 丢弃；没勾返回空数组，提示交给 parseReviewSelection） */
+export function kindsFromFormValue(formValue: unknown): string[] {
+  const raw = formValue && typeof formValue === "object" ? (formValue as Record<string, unknown>).kinds : undefined;
+  return parseReviewSelection(raw).kinds.map((def) => def.kind);
 }
 
 /**
@@ -447,18 +465,16 @@ async function recoverReviewSubmitAction(input: {
     debugLog("feishu.review_pick.title_missing", { messageId: action.messageId, name: action.name });
     return undefined;
   }
-  const rawForm = action.formValue;
-  const rawKinds = rawForm && typeof rawForm === "object" ? (rawForm as Record<string, unknown>).kinds : undefined;
-  const selection = parseReviewSelection(rawKinds);
+  const selection = kindsFromFormValue(action.formValue);
   debugLog("feishu.review_pick.value_recovered", {
     messageId: action.messageId,
     version,
-    kinds: selection.kinds.length,
+    kinds: selection.length,
   });
   return {
     op: "review-start",
     version,
-    kinds: selection.kinds.map((def) => def.kind),
+    kinds: selection,
     cwd: process.cwd(),
   };
 }

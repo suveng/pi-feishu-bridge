@@ -222,7 +222,11 @@ export function parseReviewPickCardVersion(content: string | undefined): string 
   try {
     const parsed = JSON.parse(content) as unknown;
     const card = (parsed as { card?: unknown }).card ?? parsed;
-    const title = (card as { header?: { title?: { content?: unknown } } }).header?.title?.content;
+    // 两种形态都要认：
+    // ① `card_msg_content_type=user_card_content` 拿到的完整 2.0 卡 → header.title.content；
+    // ② 不带该参数时飞书降级成的 1.0 视图 → 顶层 title（元素只到「请升级至最新版本客户端」）。
+    const headerTitle = (card as { header?: { title?: { content?: unknown } } }).header?.title?.content;
+    const title = typeof headerTitle === "string" ? headerTitle : (card as { title?: unknown }).title;
     if (typeof title !== "string") return undefined;
     const matched = /^发版审查\s*·\s*(.+)$/.exec(title.trim());
     const version = matched?.[1]?.trim();
