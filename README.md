@@ -87,6 +87,7 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 | `/sched 新建` | 打开表单：名称 + 时间 + 任务内容 |
 | `/sched 每天 9:00 \| 生成昨日日报` | 一句话建任务（`\|` 前是时间，后面是任务内容） |
 | `/approvals` | 待我审批的单子（仅私聊；卡片里直接同意/拒绝） |
+| `/setup` | 工作区配置体检：配置/权限/审批定义/指令注册/连接健康，一张卡给修复指引（仅私聊） |
 
 ### 定时任务
 
@@ -131,6 +132,13 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 - **自动配置引导**：`learnApproval.approvalCode` 未配置/审批定义不可达时发**配置引导卡**
   （写明配置键、路径与审批后台链接）；API 缺权限时发**授权卡**（点名缺的 scope +
   去授权链接 + 「已授权，重试」按钮，授权后原地重试）。
+- **待办列表（/approvals 与「刷新列表」按钮）**：只列配置的进化审批定义
+  （`learnApproval.approvalCode`）下的待办——同意/拒绝固定用该 approval_code，
+  别的定义的实例列出来也点不动；未配置时发配置引导卡。待办列表是个人数据，
+  `/approvals` 仅限私聊；卡片被转发到群后点「刷新列表」同样被拒（按会话类型校验，
+  确认不了会话类型也拒绝，fail-closed）。`tasks/query` 按 `page_token` 顺序翻页直到
+  `has_more=false`，上限 10 页 × 50 条 = 500 条（交互式命令，延迟可控）；扫到上限仍有更多时
+  卡片明示「列表可能不完整」，不静默截断。
 
 配置（`<工作区>/.pi/feishu/config.pi.json`）：
 
@@ -142,12 +150,30 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 
 | 能力 | 接口（全部 tenant_access_token） | 权限（任一即可） |
 | --- | --- | --- |
-| 建单/查详情 | `POST /approval/v4/instances`、`GET /approval/v4/instances/:id` | `approval:approval` 或 `approval:approval:readonly`（查）/ `approval:instance` |
+| 建单 | `POST /approval/v4/instances` | `approval:approval` 或 `approval:instance` |
+| 查详情 | `GET /approval/v4/instances/:id` | `approval:approval` 或 `approval:approval:readonly` 或 `approval:instance` |
 | 同意/拒绝 | `POST /approval/v4/tasks/approve`、`/tasks/reject` | `approval:approval` 或 `approval:approval:readonly` 或 `approval:task` |
 | 撤回 | `POST /approval/v4/instances/cancel` | `approval:approval` 或 `approval:approval:readonly` 或 `approval:instance` |
 | 事件订阅 | `POST /approval/v4/approvals/:code/subscribe` | `approval:approval` 或 `approval:definition` |
 | 待办列表 | `GET /approval/v4/tasks/query` | `approval:approval:readonly` |
 | 催办私信 | `POST /im/v1/messages` | 机器人发消息权限（桥接已有） |
+| 刷新列表的会话校验 | `GET /im/v1/chats/:chat_id` | `im:chat` 或 `im:chat:read` 或 `im:chat:readonly` |
+
+> **「刷新列表」按钮的权限前提**：待办列表卡的「刷新列表」按钮靠
+> [GET /im/v1/chats/:chat_id](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/chat/get)
+> 确认所在会话是私聊。未开通上表任一权限时，该按钮会 fail-closed：永远回
+> 「无法确认当前会话类型」的 toast 而不出列表（不会发授权卡）；需要此按钮就补开该权限。
+
+> **关于 `approval:approval:readonly`**（2026-12-10 复核官方文档）：它的官方名称是
+> 「访问审批应用」，是旧版宽权限——官方文档把它列为同意/拒绝/撤回等**写接口**的
+> 「任一即可」权限之一（见
+> [tasks/approve](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/task/approve)、
+> [tasks/reject](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/task/reject)、
+> [instances/cancel](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/instance/cancel)
+> 页面的「权限要求」栏），**不要因 `:readonly` 后缀把它当只读权限**。
+> 但它**不能用于建单**（[instances/create](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/approval-v4/instance/create)
+> 只收 `approval:approval` / `approval:instance`）。按最小权限原则，建议用
+> `approval:task` / `approval:instance` / `approval:definition` 这类精确权限组合。
 
 为什么不用新版接口（2026-12 查证官方文档，SDK 1.74）：新版 `tasks/pass`、`tasks/refuse`、
 `instances/remind`、`instances/recall`、`instances/detail`、`instances/subscription` 只收
@@ -164,6 +190,43 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 
 局限：审批卡跟踪表在内存里，daemon 重启后旧卡不再自动刷新（`feishu_learn_approval_status`
 工具仍可按实例号续查，权威口径不变）；多节点审批同意后卡片以服务端最新状态为准。
+
+### 新工作区配置体检（/setup）
+
+新工作区配好机器人后，在**私聊**里发 `/setup`，机器人跑一遍只读体检并回一张汇总卡
+（`src/feishu/setup-doctor.ts`），逐项 ✅/❌/⚠️，每个失败项带修复动作：
+
+| 检查项 | 探针（全部 tenant_access_token 只读） | 失败时的修复 |
+| --- | --- | --- |
+| 基础配置 | 读 `config.pi.json`（appId/appSecret/domain） | 配置键指引：键名 + 示例 + 路径，或 `/feishu setup` |
+| 进化审批配置 | `learnApproval.approvalCode`（未配置仅 ⚠️，不用 /learn 可忽略） | 配置键指引 + 审批后台建定义步骤 |
+| API 可达 + 机器人能力 | `GET /bot/v3/info`（无需权限） | 开启机器人能力 / 网络排查指引 |
+| 权限授予状态 | `GET /application/v6/scopes`（无需权限，逐项 grant_status） | 「去授权」按钮点名缺的 scope（权限页 URL） |
+| 审批定义 + 表单控件 | `GET /approval/v4/approvals/:code` + 控件解析 | 缺控件 → 审批后台加「多行文本」；缺权限 → 授权卡 |
+| 斜杠指令注册 | `GET /application/v7/app_slash_commands` 对比注册表 | **一键修复**：重跑幂等注册（syncSlashCommands） |
+| WS 长连接健康 | 复用 PR #7 的连接状态快照 | /feishu restart 指引 |
+
+安全与能力边界（2026-12 查证 open.feishu.cn 官方文档）：
+
+- **卡片按钮 fail-closed 私聊门**（PR #9 口径）：「重新检查」「一键注册指令」在服务端按
+  `GET /im/v1/chats/:chat_id` 的 chat_mode 再校验一次；群聊、接口失败、业务码非 0、
+  拿不到 chatId 一律拒绝，绝不跑体检或发写请求。该探针需要 `im:chat` / `im:chat:read` /
+  `im:chat:readonly` 任一权限，未开通时按钮会永远回「无法确认会话类型」（体检里会 ⚠️ 提醒）。
+- **不做自动改应用/自动发布**：application v7 的 `base/config/ability` PATCH 与 `publish`
+  虽然收 tenant token（scope `application:application:patch`），但官方明确不支持
+  「机器人助手等其他渠道」创建的自建应用（扫码 registerApp 建的正是此类），且改动要
+  提交发布 + 审核才生效。所以体检只做只读诊断 + 引导手动步骤；唯一自动修复是重跑
+  斜杠指令注册（幂等、桥接既有能力）。对照文档：
+  [base/patch](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/application-v7/application-v7/application-base/patch) /
+  [config/patch](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/application-v7/application-v7/application-config/patch) /
+  [ability/patch](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/application-v7/application-v7/application-ability/patch) /
+  [publish](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/application-v7/application-v7/application-publish/create)。
+- **「允许撤销审批中的申请」开关无法通过 API 探测**：体检卡如实写明；撤回被拒时按
+  审批卡提示去审批管理后台 → 该审批 → 更多设置勾选。
+- 权限前提：体检本身只需桥接已有的基础权限；`GET /application/v6/scopes` 与
+  `GET /bot/v3/info` 无需额外权限。被体检点名的权限（如
+  `application:app_slash_command:write`、`im:message.group_msg`、审批组合）在开发者后台
+  开通后需**发布应用版本**才生效，再点卡上「重新检查」。
 
 ## Pi 里怎么管理
 
@@ -205,6 +268,8 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 | `FEISHU_CARD_ACTION_WEBHOOK_HOST` | 卡片回调监听地址，默认 `0.0.0.0` |
 | `FEISHU_CARD_ACTION_WEBHOOK_PORT` | 卡片回调端口，按实例目录派生（稳定落在 `3003-3099`）；显式设置时优先 |
 | `FEISHU_CARD_ACTION_WEBHOOK_PATH` | 卡片回调路径，默认 `/webhook/card` |
+| `FEISHU_VERIFICATION_TOKEN` | 开发者后台「事件与回调」的 Verification Token：webhook 卡片回调签名校验 |
+| `FEISHU_ENCRYPT_KEY` | 开发者后台「事件与回调」的 Encrypt Key：webhook 卡片回调解密与签名校验 |
 | `FEISHU_PROMPT_NOTIFY_SEC` | 长任务超过多少秒后在飞书发一条“仍在处理中”提示，默认 `180`，`0` 关闭 |
 | `FEISHU_PROMPT_TIMEOUT_SEC` | 任务硬超时秒数，超时后中止任务并报失败，默认 `0`（不设硬超时） |
 | `FEISHU_PARSE_INTERACTIVE_CARDS` | 是否把 interactive 卡片转为 Pi 可读文字，默认 `true` |
@@ -295,6 +360,18 @@ cd ~/work/b && pi     # 工作区 B：直接用（各自机器人凭证写在各
 - 从 TUI、CLI 或其他渠道创建的任务，不会主动发到飞书。
 - `/workspace` 只支持绝对路径或 `~/` 开头的路径。
 - 卡片回调默认监听 `0.0.0.0:<派生端口>/webhook/card`，需在飞书开发者后台把交互卡片回调地址指到一个外部可访问的 URL。
+- **webhook 卡片回调的签名校验**：在 `config.pi.json` 配置开发者后台「事件与回调」页的
+  `verificationToken` / `encryptKey`（或环境变量 `FEISHU_VERIFICATION_TOKEN` / `FEISHU_ENCRYPT_KEY`），
+  桥接会把它们接进卡片回调处理器做签名校验/解密。覆盖范围按配置精确如下：
+  - **两项都配**：旧版平铺回调走 sha1 签名校验，schema2.0/加密回调走 sha256 签名校验（加密的再 AES 解密），全覆盖。
+  - **只配 verificationToken**：旧版平铺走 sha1；schema2.0 回调 SDK 本身不验签，桥接在包装层
+    补了一道 `header.token === verificationToken` 比对（错/缺即拒）；加密回调解不开自然被拒。也全覆盖。
+  - **只配 encryptKey（已知局限）**：schema2.0/加密回调有 sha256 校验，但**旧版平铺格式仍不校验**——
+    它只能由 verificationToken 验，而解密后的旧版回调与平铺格式无法区分、不能一拒了之。
+    启动时会打警告点名这一缺口；要全覆盖请两项都配。
+  - **两项都没配**：保持旧行为（两种格式都不校验），启动时打警告：能访问该端口的任何人都可伪造卡片动作（含审批同意/拒绝）。
+  - **残留风险（SDK 1.74 既有行为）**：签名校验不验时间戳新鲜度，合法签名报文可被重放；
+    签名比对用非常量时间的 `===`。介意者改用 WS 通道（`cardActionMode=ws`，不需要这两项）。
 
 ## 常见问题
 

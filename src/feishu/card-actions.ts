@@ -21,6 +21,8 @@ import { setRuntimeConfig } from "./runtime-config.ts";
 import { isScheduleActionValue } from "./schedule-cards.ts";
 import { isApprovalActionValue } from "./approval-cards.ts";
 import type { FeishuApprovalService } from "./approval-service.ts";
+import { isSetupActionValue } from "./setup-cards.ts";
+import type { FeishuSetupService } from "./setup-service.ts";
 import { buildDraftIntakeCard, parseDraftIntakeValue } from "./pool-cards.ts";
 import { renderPoolPanel } from "./pool-panel-actions.ts";
 import { handlePoolCardCallback } from "./pool-panel-callbacks.ts";
@@ -57,6 +59,8 @@ export function createCardActionHandler(
   getBridgeStore?: () => ScheduledRouteBinder | undefined,
   /** 审批闭环（同意/拒绝/催办/撤回）；不传则审批按钮无响应（单测/降级） */
   approval?: FeishuApprovalService,
+  /** 配置体检（重新检查/一键注册指令）；不传则体检按钮无响应（单测/降级） */
+  setup?: FeishuSetupService,
 ) {
   return async (action: FeishuCardAction) => {
     const transport = getTransport();
@@ -65,6 +69,12 @@ export function createCardActionHandler(
     if (isApprovalActionValue(action.value)) {
       if (!approval) return;
       return approval.handleAction(action);
+    }
+
+    // 体检卡按钮：私聊门（fail-closed）在 service 里校验，与审批列表同口径
+    if (isSetupActionValue(action.value)) {
+      if (!setup) return;
+      return setup.handleAction(action);
     }
 
     // 定时任务卡片：暂停/恢复、立即执行、改通知、删除、新建表单，统一交给 FeishuScheduleService

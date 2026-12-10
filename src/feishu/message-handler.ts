@@ -41,6 +41,7 @@ import { ReplyCard, resolveCardTarget } from "./reply-card.ts";
 import type { FeishuBridgeStore } from "./bridge-store.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
 import type { FeishuApprovalService } from "./approval-service.ts";
+import type { FeishuSetupService } from "./setup-service.ts";
 import type { FeishuTransport } from "./transport.ts";
 import { formatWsConnectionStatus } from "./ws-status.ts";
 import type { FeishuMessage } from "./types.ts";
@@ -58,6 +59,8 @@ export type FeishuMessageHandlerHooks = {
   schedule?: FeishuScheduleService;
   /** 审批闭环服务：/approvals 命令查「待我审批」（卡片里直接同意/拒绝） */
   approvals?: FeishuApprovalService;
+  /** 配置体检服务：/setup 命令跑体检并发汇总卡（仅私聊） */
+  setup?: FeishuSetupService;
 };
 
 export class FeishuMessageHandler {
@@ -499,6 +502,21 @@ export class FeishuMessageHandler {
         return true;
       }
       await transport.replyCard(msg.messageId, await approvals.pendingListCard(msg.senderOpenId));
+      return true;
+    }
+
+    if (command.name === "setup") {
+      const setup = this.hooks.setup;
+      if (!setup) {
+        await transport.replyText(msg.messageId, "配置体检未启用（当前运行方式没有挂载体检服务）。");
+        return true;
+      }
+      // 体检报告含配置与权限细节，只在私聊可用（卡片按钮另有服务端私聊门，fail-closed）
+      if (msg.chatType !== "p2p") {
+        await transport.replyText(msg.messageId, "/setup 仅支持在与机器人的私聊中使用（体检报告含配置与权限细节）。");
+        return true;
+      }
+      await transport.replyCard(msg.messageId, await setup.handleCommand());
       return true;
     }
 
