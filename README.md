@@ -239,6 +239,10 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 体检告诉你「缺什么」，向导带你「一步步补齐」（`src/feishu/setup-wizard*.ts`，
 依据 `.pi/feishu/approval-setup-report.md` 调研：官方文档 + 控制台 bundle 实测）。
 私聊发 `/setup wizard` 开始，状态落盘（`setup-wizard.pi.json`），daemon 重启后原地恢复。
+向导绑定首个发起人（owner）；若需换人接管，`/setup reset` 也只有发起人能用，
+其他人只能停掉 daemon 后手删实例目录下的 `setup-wizard.pi.json` 再重新开始。
+Path A 创建成功后若定义探针瞬时失败，**不会重复创建**：确认标记立即复位，
+后续确认/「我弄好了」只复检既有定义（API 建的定义删不掉，防重是硬约束）。
 **卡片按钮与命令完全等价**（支持 agent 引导，也支持纯命令配置）：
 
 | 阶段 | 谁做 | 内容 / 完成探针 |

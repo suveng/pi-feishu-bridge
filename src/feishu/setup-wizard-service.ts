@@ -20,7 +20,7 @@
  */
 import { debugLog } from "./debug.ts";
 import { ApprovalApiError, classifyApprovalFailure, extractApprovalError, subscribeApproval } from "./approval-ops.ts";
-import { pickFormWidget } from "./learn-approval.ts";
+import { TEXT_WIDGET_TYPES, pickFormWidget } from "./learn-approval.ts";
 import { getRuntimeSource, readJson, writeJson } from "./config.ts";
 import { runSetupDoctor, type SetupDoctorReport } from "./setup-doctor.ts";
 import {
@@ -81,6 +81,8 @@ function errMsg(error: unknown): string {
 
 export class FeishuSetupWizardService {
   private readonly deps: SetupWizardServiceDeps;
+  /** Path A 在途锁：同步检查+置位，串行化并发确认（双击竞态下绝不双 POST，M1） */
+  private createInFlight = false;
 
   constructor(deps: SetupWizardServiceDeps) {
     this.deps = deps;
@@ -266,16 +268,19 @@ export class FeishuSetupWizardService {
         return this.render(next, { note: `${probe.detail}\n进入下一步：创建审批定义。` });
       }
       case 3: {
-        // 「我弄好了」只在配置里已有 approvalCode 且定义探针通过时才前进（probe-gated）
+        // 「我弄好了」只在已有 approvalCode（state 或 config）且定义探针通过时才前进（probe-gated）。
+        // F3：优先用 state.approvalCode——Path A 创建成功但探针瞬时失败时 config 还没有 code，
+        // 忽略它会把用户推回确认按钮（加剧 M1）；这里只复检既有 code，绝不重跑创建。
         const cfgCode = this.deps.getConfig()?.learnApproval?.approvalCode?.trim();
-        if (!cfgCode) {
+        const code = state.approvalCode?.trim() || cfgCode;
+        if (!code) {
           return this.render(state, {
             note: "还缺 approvalCode：选 Path A（/setup create → 显式确认）或 Path B（控制台建好后 /setup code <approval_code>）。",
           });
         }
-        const def = await this.probeDefinition(cfgCode);
+        const def = await this.probeDefinition(code);
         if (!def.ok) return this.render(state, { note: `定义探针未通过，不前进：${def.detail}` });
-        const next = this.save({ ...state, approvalCode: cfgCode, createRequested: false, phase: 5 });
+        const next = this.save({ ...state, approvalCode: code, createRequested: false, phase: cfgCode === code ? 5 : 4 });
         const res = await this.runAgentSteps(next);
         return this.render(res.state, res);
       }
@@ -297,10 +302,14 @@ export class FeishuSetupWizardService {
     }
   }
 
-  /** Path A 第一段：只出示风险确认卡（createRequested=true），绝不创建。 */
-  private requestCreate(state: SetupWizardState): object {
+  /** Path A 第一段：只出示风险确认卡（createRequested=true），绝不创建。
+   *  已创建过（path=A 且有 code）时不再出「确认创建」卡——只复检既有定义（M1 防重）。 */
+  private async requestCreate(state: SetupWizardState): Promise<object | string> {
     if (state.phase !== 3) {
       return this.render(state, { note: "当前不在「创建审批定义」步骤：先发 /setup wizard 看进度，按步骤来。" });
+    }
+    if (state.path === "A" && state.approvalCode) {
+      return this.reprobeCreated(state);
     }
     const next = this.save({ ...state, createRequested: true });
     return this.render(next);
@@ -312,25 +321,41 @@ export class FeishuSetupWizardService {
       // fail-closed：没经过风险告知（createRequested=false）绝不创建
       return "⚠️ 未受理：请先发 /setup create（或点卡片「让 Agent 创建」）阅读风险告知——API 创建的审批定义无法停用、删除——再显式确认。";
     }
+    // M1 防重门①（在途锁）：同步检查+置位，并发双击的第二次确认在任何 await 前就被拦住
+    if (this.createInFlight) {
+      return this.render(state, { note: "⏳ 创建正在进行中，请勿重复确认（API 建的定义删不掉）。稍候发 /setup wizard 查看进度。" });
+    }
+    // 并发下 gate 时读到的 state 可能已过期：以最新落盘状态为准
+    const fresh = this.deps.store.get() ?? state;
+    // M1 防重门②：Path A 已创建过（有 code）绝不重复 POST——改为复检既有定义
+    if (fresh.path === "A" && fresh.approvalCode) {
+      return this.reprobeCreated(fresh);
+    }
+    if (fresh.phase !== 3 || !fresh.createRequested) {
+      return "⚠️ 未受理：请先发 /setup create（或点卡片「让 Agent 创建」）阅读风险告知——API 创建的审批定义无法停用、删除——再显式确认。";
+    }
     const api = this.api();
-    if (!api) return this.render(state, { note: "飞书连接未启动，无法创建。/feishu start 后重试。" });
+    if (!api) return this.render(fresh, { note: "飞书连接未启动，无法创建。/feishu start 后重试。" });
+    this.createInFlight = true;
     try {
       const data = await this.call("创建审批定义失败", {
         url: "/open-apis/approval/v4/approvals",
         method: "POST",
         params: { user_id_type: "open_id" },
-        data: buildApprovalCreatePayload(state.ownerOpenId),
+        data: buildApprovalCreatePayload(fresh.ownerOpenId),
       });
       const code = String(data?.approval_code ?? "").trim();
       if (!code) {
-        return this.render(state, { note: "❌ 创建响应缺 approval_code，未写配置。请重试或改走 Path B。" });
+        return this.render(fresh, { note: "❌ 创建响应缺 approval_code，未写配置。请重试或改走 Path B。" });
       }
+      // M1 核心：POST 拿到 code 后**立即**落盘 createRequested=false + code + path=A（探针之前）——
+      // 探针瞬时失败后再确认/双击也绝不会二次 POST 造出第二个删不掉的定义
+      let next = this.save({ ...fresh, approvalCode: code, path: "A", createRequested: false });
       const def = await this.probeDefinition(code);
       if (!def.ok) {
-        const next = this.save({ ...state, approvalCode: code, path: "A" });
-        return this.render(next, { note: `定义已创建（code=${code}），但完成探针未通过：${def.detail}\n可稍后 /setup code ${code} 重试。` });
+        return this.render(next, { note: `定义已创建（code=${code}），但完成探针未通过：${def.detail}\n**不会重复创建**；稍后 /setup done 或 /setup code ${code} 复检即可。` });
       }
-      const next = this.save({ ...state, approvalCode: code, path: "A", createRequested: false, phase: 4 });
+      next = this.save({ ...next, phase: 4 });
       const res = await this.runAgentSteps(next);
       return this.render(res.state, { ...res, note: `✅ 已通过 API 创建审批定义：\`${code}\`（删不掉，请知悉）。\n${res.note ?? ""}` });
     } catch (error) {
@@ -340,8 +365,25 @@ export class FeishuSetupWizardService {
         ? `❌ 创建被拒（缺权限/未生效）：${info.msg}\n请确认 approval:approval 已开通**且已发布新版本**（/setup wizard 重新定位步骤）。`
         : `❌ 创建失败：${info.msg}`;
       debugLog("feishu.setup_wizard.create_failed", { error: info.msg });
-      return this.render(state, { note });
+      return this.render(fresh, { note });
+    } finally {
+      this.createInFlight = false;
     }
+  }
+
+  /** M1：Path A 已创建过定义时的唯一后续动作——只复检既有 code，绝不重复 POST。 */
+  private async reprobeCreated(state: SetupWizardState): Promise<object | string> {
+    const code = state.approvalCode as string;
+    const def = await this.probeDefinition(code);
+    if (!def.ok) {
+      const next = this.save({ ...state, createRequested: false });
+      return this.render(next, {
+        note: `已通过 API 创建过定义（code=${code}），**不会重复创建**（API 建的定义删不掉）。复检未通过：${def.detail}\n稍后 /setup done 重试。`,
+      });
+    }
+    const next = this.save({ ...state, createRequested: false, phase: 4 });
+    const res = await this.runAgentSteps(next);
+    return this.render(res.state, { ...res, note: `定义 \`${code}\` 此前已创建，本次仅复检通过，**未重复创建**。\n${res.note ?? ""}` });
   }
 
   /** Path B：控制台建好后交 code；定义探针（textarea 控件）通过才写配置。 */
@@ -473,9 +515,16 @@ export class FeishuSetupWizardService {
         url: `/open-apis/approval/v4/approvals/${encodeURIComponent(code)}`,
         method: "GET",
       });
+      // F2：非 ACTIVE（INACTIVE/DELETED 等）的定义不可用；无 status 字段时不拦（容错旧响应）
+      const status = String(data?.status ?? "").trim().toUpperCase();
+      if (status && status !== "ACTIVE") {
+        return { ok: false, detail: `定义状态为 ${status}（非 ACTIVE，未启用或已删除）：请在审批后台启用该定义后重试。` };
+      }
       const widget = pickFormWidget(data);
-      if (!widget) {
-        return { ok: false, detail: "定义可达，但表单里没有可填写的文本控件（需要一个「多行文本」控件）。" };
+      // F2：pickFormWidget 无文本控件时会回退第一个任意控件；这里按 learn-approval 的
+      // TEXT_WIDGET_TYPES 严格校验，只认 textarea/input（与探针宣称一致）
+      if (!widget || !TEXT_WIDGET_TYPES.includes(widget.type.toLowerCase())) {
+        return { ok: false, detail: "定义可达，但表单里没有文本控件（需要「多行文本 textarea」或「单行文本 input」控件）。" };
       }
       return { ok: true, detail: `定义可达，正文控件 ${widget.id}（${widget.type}）。` };
     } catch (error) {

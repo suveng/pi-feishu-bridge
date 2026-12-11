@@ -140,6 +140,9 @@ export function buildSetupWizardCard(state: SetupWizardState, ctx: SetupWizardCa
       elements.push(md("等价命令：`/setup done`。"));
       break;
     case 3:
+      if (state.path === "A" && state.approvalCode) {
+        elements.push(md(`ℹ️ 已通过 API 创建过定义 \`${state.approvalCode}\`：**不会重复创建**（API 建的定义删不掉）。「我弄好了」或再次确认都只复检该定义；探针通过后自动写配置。`));
+      }
       elements.push(md([
         "创建「Pi 进化审批」定义，两条路径任选：",
         "**Path A（Agent 代办，快）**：点下方按钮后先出示**风险确认卡**——API 建的定义**无法停用、删除**（官方告诫），显式确认后 Agent 才创建（textarea 控件 + 审批人=你 + 撤销开关）。",

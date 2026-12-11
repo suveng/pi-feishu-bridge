@@ -530,6 +530,99 @@ test("TC-WIZ-13 诚实口径：人类步骤不承诺全自动；env 模式写配
   }
 });
 
+/* ---------------- M1 防重复创建（必红自检对象：评审 F1） ---------------- */
+
+test("TC-WIZ-16 M1：创建成功后探针瞬时失败 → 确认标记立即复位，再确认/再走两段都零 POST，只复检既有定义", async () => {
+  const f = await atPhase3();
+  let defFails = true;
+  const orig = f.transport.requestApi;
+  f.transport.requestApi = async (args: any) => {
+    if (args.method === "GET" && args.url.startsWith("/open-apis/approval/v4/approvals/") && defFails) {
+      return { code: 1390001, msg: "definition temporarily unavailable" };
+    }
+    return orig(args);
+  };
+  await run(f, "/setup create");
+  const first: any = await run(f, "/setup confirm-create");
+  assert.equal(createPosts(f).length, 1);
+  const s1 = f.store.get()!;
+  assert.equal(s1.phase, 3);
+  // 必红点①：POST 拿到 code 后、探针之前就必须落盘 createRequested=false
+  assert.equal(s1.createRequested, false, "POST 拿到 code 必须立即复位确认标记（探针之前）");
+  assert.equal(s1.approvalCode, "AC_NEW");
+  assert.equal(s1.path, "A");
+  assert.ok(!/风险确认/.test(first.header.title.content), "探针失败态不得再渲染风险确认卡（danger 按钮不得存活）");
+  assert.match(cardText(first), /不会重复创建/);
+  assert.equal(readJson<any>(f.configPath, {}).learnApproval, undefined);
+  // ② 直接再 confirm-create：拒绝（确认标记已复位），零新 POST
+  const again = await run(f, "/setup confirm-create");
+  assert.equal(typeof again, "string");
+  assert.equal(createPosts(f).length, 1, "探针瞬时失败后再确认绝不二次 POST");
+  // ③ 探针仍失败时再走 create：已创建过 → 只复检，不出确认卡、不 POST
+  const reprobe: any = await run(f, "/setup create");
+  assert.equal(createPosts(f).length, 1, "已有 Path A 定义时 create 只能复检");
+  assert.ok(!/风险确认/.test(reprobe.header.title.content));
+  assert.match(cardText(reprobe), /不会重复创建/);
+  assert.equal(f.store.get()?.phase, 3);
+  // ④ 探针恢复后再 create：复检通过 → 自动写配置/订阅/复检，仍零新 POST
+  defFails = false;
+  const recovered: any = await run(f, "/setup create");
+  assert.equal(createPosts(f).length, 1, "探针恢复后也只复检，绝不重复创建");
+  assert.equal(f.store.get()?.phase, 6);
+  assert.equal(readJson<any>(f.configPath, {}).learnApproval.approvalCode, "AC_NEW");
+  assert.match(cardText(recovered), /未重复创建/);
+});
+
+test("TC-WIZ-17 M1 并发双击：两个 confirm-create 同时在途，最多 1 次 POST（在途锁）", async () => {
+  const f = await atPhase3();
+  await run(f, "/setup create");
+  const orig = f.transport.requestApi;
+  f.transport.requestApi = async (args: any) => {
+    if (args.method === "POST" && args.url === "/open-apis/approval/v4/approvals") {
+      await new Promise((r) => setTimeout(r, 30)); // 拉长在途窗口，制造双击竞态
+    }
+    return orig(args);
+  };
+  const [a, b] = await Promise.all([run(f, "/setup confirm-create"), run(f, "/setup confirm-create")]);
+  assert.equal(createPosts(f).length, 1, "并发双确认只允许 1 次 POST（必红点②：拆在途锁这里变红）");
+  const texts = [a, b].map((x) => (typeof x === "string" ? x : cardText(x)));
+  assert.ok(texts.some((t) => /正在进行中|未受理/.test(t)), "第二次确认必须被在途锁或防重门拦住");
+  assert.equal(readJson<any>(f.configPath, {}).learnApproval.approvalCode, "AC_NEW");
+});
+
+test("TC-WIZ-18 F3：阶段 3 done 优先复检 state.approvalCode（state 有 code 而 config 未写）", async () => {
+  const f = await atPhase3();
+  // 模拟 M1 探针瞬时失败后的状态：state 有 code、config 没有；探针已恢复
+  f.store.save({ ...f.store.get()!, approvalCode: "AC_STATE", path: "A", createRequested: false });
+  const card: any = await run(f, "/setup done");
+  assert.equal(createPosts(f).length, 0, "done 只复检，绝不创建");
+  assert.ok(!/还缺 approvalCode/.test(cardText(card)), "state 已有 code 时不得回「还缺 approvalCode」");
+  assert.equal(readJson<any>(f.configPath, {}).learnApproval.approvalCode, "AC_STATE");
+  assert.equal(f.store.get()?.phase, 6);
+});
+
+test("TC-WIZ-19 F2：定义探针只认 textarea/input 且非 ACTIVE 拒绝；number 控件 / INACTIVE / DELETED 都不写配置", async () => {
+  // 仅 number 控件：pickFormWidget 会回退第一个任意控件，探针必须拒（必红点：去掉类型校验这里变红）
+  const f = await atPhase3({ definition: { code: 0, data: { form: JSON.stringify([{ id: "w1", type: "number" }]) } } });
+  const bad: any = await run(f, "/setup code AC_N");
+  assert.equal(f.store.get()?.phase, 3);
+  assert.match(cardText(bad), /文本控件/);
+  assert.equal(readJson<any>(f.configPath, {}).learnApproval, undefined);
+  // INACTIVE / DELETED：即使有 textarea 也拒绝
+  for (const status of ["INACTIVE", "DELETED"]) {
+    const f2 = await atPhase3({ definition: { code: 0, data: { status, form: JSON.stringify([{ id: "w1", type: "textarea" }]) } } });
+    const r: any = await run(f2, "/setup code AC_S");
+    assert.equal(f2.store.get()?.phase, 3, `${status} 不得通过`);
+    assert.match(cardText(r), new RegExp(status));
+    assert.equal(readJson<any>(f2.configPath, {}).learnApproval, undefined);
+  }
+  // input 控件 + ACTIVE：通过（与 learn-approval TEXT_WIDGET_TYPES 口径一致）
+  const f3 = await atPhase3({ definition: { code: 0, data: { status: "ACTIVE", form: JSON.stringify([{ id: "w1", type: "input" }]) } } });
+  await run(f3, "/setup code AC_I");
+  assert.equal(f3.store.get()?.phase, 6);
+  assert.equal(readJson<any>(f3.configPath, {}).learnApproval.approvalCode, "AC_I");
+});
+
 /* ---------------- 与既有 /setup 体检的兼容 ---------------- */
 
 test("TC-WIZ-14 裸 /setup 仍是体检卡；向导子命令经 setup-service 分派；重置命令", async () => {
