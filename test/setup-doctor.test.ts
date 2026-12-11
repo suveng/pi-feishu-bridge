@@ -109,12 +109,12 @@ test("TC-SETUP-01 99991672 探针失败 → scope 修复点名缺的权限 + 去
   const scopeFix = slash.fixes.find((f: any) => f.kind === "scope");
   assert.ok(scopeFix, "缺权限必须映射成 scope 修复而不是笼统 manual");
   assert.ok(scopeFix.scopes.includes("application:app_slash_command:write"), "必须从错误文案抠出具体 scope");
-  assert.equal(scopeFix.consoleUrl, "https://open.feishu.cn/app/cli_x/permission");
+  assert.equal(scopeFix.consoleUrl, "https://open.feishu.cn/app/cli_x/auth");
 
   const card = buildSetupDoctorCard(report);
   const text = cardText(card);
   assert.match(text, /去授权/);
-  assert.match(text, /https:\/\/open\.feishu\.cn\/app\/cli_x\/permission/);
+  assert.match(text, /https:\/\/open\.feishu\.cn\/app\/cli_x\/auth/);
   assert.match(text, /application:app_slash_command:write/);
   assert.equal(card.header.template, "red");
 });
@@ -178,7 +178,7 @@ test("TC-SETUP-05 缺权限但抠不出 scope 名且无兜底权限 → 通用�
   assert.ok(fix, "缺权限仍要发去授权修复，不静默");
   assert.deepEqual(fix.scopes, [], "本用例前提：确实抠不出任何 scope 名");
   assert.match(fix.detail, /权限管理/, "空 scope 列表必须回落通用核对指引");
-  assert.equal(fix.consoleUrl, "https://open.feishu.cn/app/cli_x/permission");
+  assert.equal(fix.consoleUrl, "https://open.feishu.cn/app/cli_x/auth");
   const text = cardText(buildSetupDoctorCard(report));
   assert.match(text, /去授权/);
   assert.match(text, /错误未点名具体权限/);

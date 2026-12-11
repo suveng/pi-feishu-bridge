@@ -31,7 +31,8 @@ export const LEARN_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 export const LEARN_APPROVAL_POLL_MS = 5 * 1000;
 
 /** 可承载候选点正文的控件类型，按优先级排列：多行文本最适合放清单，其次单行输入 */
-const TEXT_WIDGET_TYPES = ["textarea", "input"];
+/** 可填正文的控件类型（优先级顺序）；向导定义探针复用同一口径 */
+export const TEXT_WIDGET_TYPES = ["textarea", "input"];
 
 export type LearnApprovalResult = {
   status: LearnApprovalStatus;

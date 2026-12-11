@@ -13,8 +13,11 @@
 import { debugLog } from "./debug.ts";
 import { runSetupDoctor, type SetupDoctorReport } from "./setup-doctor.ts";
 import { buildSetupDoctorCard, parseSetupActionValue } from "./setup-cards.ts";
+import { isSetupWizardActionValue } from "./setup-wizard-cards.ts";
+import type { FeishuSetupWizardService } from "./setup-wizard-service.ts";
+import type { SetupWizardCommand } from "./setup-wizard.ts";
 import { syncSlashCommands } from "./slash-commands.ts";
-import type { FeishuCardAction, FeishuConfig } from "./types.ts";
+import type { FeishuCardAction, FeishuConfig, FeishuMessage } from "./types.ts";
 import type { WsConnectionStatus } from "./ws-status.ts";
 
 /** 只依赖 transport 的这几个能力，便于单测注入 fake */
@@ -29,6 +32,8 @@ export type SetupServiceDeps = {
   getConfig: () => FeishuConfig | undefined;
   /** config.pi.json 路径（配置指引展示用） */
   configPath: string;
+  /** 引导向导（/setup 子命令与 wizard 按钮）；不传则子命令回「未启用」提示 */
+  wizard?: FeishuSetupWizardService;
 };
 
 export class FeishuSetupService {
@@ -50,15 +55,25 @@ export class FeishuSetupService {
     });
   }
 
-  /** /setup 命令入口：返回体检汇总卡（私聊门在 message-handler 里） */
-  async handleCommand(): Promise<object> {
+  /** /setup 命令入口：裸 /setup 返回体检汇总卡；带子命令交给向导（私聊门在 message-handler 里） */
+  async handleCommand(msg?: FeishuMessage, wizard?: SetupWizardCommand): Promise<object | string> {
+    if (wizard) {
+      if (!this.deps.wizard || !msg) return "配置向导未启用（当前运行方式没有挂载向导服务）。";
+      return this.deps.wizard.handleCommand(msg, wizard);
+    }
     const report = await this.runDoctor();
     debugLog("feishu.setup.doctor", { ok: report.okCount, warn: report.warnCount, fail: report.failCount });
     return buildSetupDoctorCard(report);
   }
 
-  /** 卡片按钮：重新检查 / 一键注册斜杠指令。返回新卡片（原地刷新）或 {toast}。 */
+  /** 卡片按钮：重新检查 / 一键注册斜杠指令 / 向导动作。返回新卡片（原地刷新）或 {toast}。 */
   async handleAction(action: FeishuCardAction): Promise<object | void> {
+    // 向导按钮（pi_feishu_setup_wizard_ 前缀是 pi_feishu_setup_ 的子集）：
+    // owner 门 + 私聊门都在向导服务里 fail-closed，不信任命令侧的门。
+    if (isSetupWizardActionValue(action.value)) {
+      if (!this.deps.wizard) return toast("error", "配置向导未启用。");
+      return this.deps.wizard.handleAction(action);
+    }
     const value = parseSetupActionValue(action.value);
     if (!value) return;
     // 私聊门（fail-closed）：会话类型确认不了也拒绝
