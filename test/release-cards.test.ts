@@ -19,6 +19,7 @@ import {
   REVIEW_SUBMIT_BUTTON_NAME,
 } from "../src/feishu/release-cards.ts";
 import { formatCompleteCollectionReply } from "../src/feishu/release-complete.ts";
+import { completeCollectionWithNotice } from "../src/feishu/collection-complete.ts";
 import { readArgFormData } from "../src/feishu/pool-panel-actions.ts";
 import { createCardActionHandler } from "../src/feishu/card-actions.ts";
 import { poolRootOf, runPoolCommand } from "../src/feishu/requirement-pool.ts";
@@ -242,7 +243,7 @@ function fakeTransport() {
   return { transport, calls };
 }
 
-test("TC-F-RELEASE-002-43 表单提交发版关闭任务集：先回执、写 closed_by、播报到运营群", async () => {
+test("TC-F-RELEASE-002-43 表单提交「发版并关闭任务集」：只出确认卡，不发消息也不关集", async () => {
   const { cwd, root } = makeWorkspace();
   // 2026-12-09 起关闭对象是任务集：登记表换成 任务集.json，任务归属只认 collection
   writeFileSync(
@@ -250,6 +251,8 @@ test("TC-F-RELEASE-002-43 表单提交发版关闭任务集：先回执、写 cl
     JSON.stringify([{ name: "1.0", created_at: "2026-12-01T00:00:00.000Z", state: "活跃" }]),
     "utf8",
   );
+  // 2026-12-11 黄智样拍板：这个按钮 = 真发生产、成功后关集。所以提交只出确认卡，
+  // 下面这条成员没声明 ends，计划一定拦下 → 卡片必须是「不能发版」而不是确认按钮。
   addNeed(root, "已发生产", "R-OK", { collection: "1.0" });
   const { transport, calls } = fakeTransport();
   const handler = createCardActionHandler(
@@ -258,38 +261,59 @@ test("TC-F-RELEASE-002-43 表单提交发版关闭任务集：先回执、写 cl
     undefined,
     () => undefined,
   );
-  await handler({
+  const card = await handler({
     chatId: "oc_me",
     operatorOpenId: "ou_boss",
     value: { op: "arg-form", form: "version-complete", cwd },
     formValue: { v1: "1.0" },
   } as any);
 
-  // 发版关闭是后台任务（回调不 await），等它把回执与播报都发出来
-  const textsOf = () =>
-    calls
-      .filter((call) => call.url === "/open-apis/im/v1/messages")
-      .map((call) => String(JSON.parse(String(call.data?.content)).text));
-  for (let i = 0; i < 200 && !textsOf().some((text) => text.startsWith("任务集「1.0」已关闭")); i += 1) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  const messages = textsOf();
-  assert.match(messages[0], /正在处理任务集 1\.0 的发版关闭/, "先回执：翻目录 + 翻页找群可能要几秒");
-  assert.ok(messages.some((text) => text.startsWith('<at user_id="all">所有人</at>')), "关闭成功要播报");
-  // 回执文案是 `任务集「1.0」 已关闭（1 个需求全部上线）`：集名与「已关闭」之间有一个空格
-  assert.ok(
-    Boolean(messages.at(-1)?.startsWith("任务集「1.0」")) &&
-      Boolean(messages.at(-1)?.includes("已关闭")) &&
-      Boolean(messages.at(-1)?.includes("全部上线")),
-    `回执要说清结果：${JSON.stringify(messages)}`,
+  assert.ok(card, "必须用回调响应换卡（面板与表单都靠它）");
+  const cardText = JSON.stringify(card);
+  assert.ok(cardText.includes("不能发版"), `拦下时标题要说清：${cardText.slice(0, 400)}`);
+  assert.ok(cardText.includes("没有声明涉及端"), `要把原因摊开：${cardText.slice(0, 400)}`);
+  assert.ok(!cardText.includes("确认发生产并关集"), "不可发时绝不能出现确认按钮");
+  assert.equal(calls.length, 0, `发版前不该发任何消息：${JSON.stringify(calls)}`);
+
+  const record = (JSON.parse(readFileSync(join(root, "任务集.json"), "utf8")) as any[])[0];
+  assert.equal(record.state, "活跃", "没发版就不能关集");
+  assert.equal(poolRootOf(cwd), root, "卡片里的 cwd 必须映射到同一个池根");
+});
+
+test("TC-F-RELEASE-002-43b 发版成功后关集：写 closed_by 并播报运营群", async () => {
+  // 这条原来是表单提交路径覆盖的；表单现在只出确认卡，真正关集由发版成功后调用
+  // completeCollectionWithNotice，所以断言搬到这个入口，覆盖不降。
+  const { cwd, root } = makeWorkspace();
+  writeFileSync(
+    join(root, "任务集.json"),
+    JSON.stringify([{ name: "1.0", created_at: "2026-12-01T00:00:00.000Z", state: "活跃" }]),
+    "utf8",
   );
+  addNeed(root, "已发生产", "R-OK", { collection: "1.0" });
+  const { transport, calls } = fakeTransport();
+  const reply = await completeCollectionWithNotice({
+    transport,
+    cwd,
+    collection: "1.0",
+    operatorOpenId: "ou_boss",
+    operatorName: "黄智样",
+  });
+
+  const texts = calls
+    .filter((call) => call.url === "/open-apis/im/v1/messages")
+    .map((call) => String(JSON.parse(String(call.data?.content)).text));
+  assert.ok(
+    texts.some((text) => text.startsWith('<at user_id="all">所有人</at>')),
+    `关闭成功要播报：${JSON.stringify(texts)}`,
+  );
+  assert.ok(reply.includes("已关闭") && reply.includes("全部上线"), `回执要说清结果：${reply}`);
 
   const record = (JSON.parse(readFileSync(join(root, "任务集.json"), "utf8")) as any[])[0];
   assert.equal(record.state, "已关闭");
   assert.equal(record.closed_by, "ou_boss", "操作人要落盘，出问题才知道找谁");
   assert.ok(record.closed_at);
-  assert.equal(poolRootOf(cwd), root, "卡片里的 cwd 必须映射到同一个池根");
 });
+
 
 test("TC-F-RELEASE-002-44 混合批次推进：只给真正被推进的需求建群，原地补版本的不建", async () => {
   const { cwd, root } = makeWorkspace();
