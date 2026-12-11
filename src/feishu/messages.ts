@@ -17,6 +17,7 @@ export type BotCommand =
   | { name: "delivery" }
   | { name: "sched"; args: string }
   | { name: "approvals" }
+  | { name: "search"; query: string }
   | { name: "setup"; wizard?: SetupWizardCommand }
   | { name: "config"; key?: string; value?: string; clearTarget?: string }
   | { name: "restart"; force?: boolean }
@@ -214,6 +215,9 @@ export function parseBotCommand(text: string): BotCommand | undefined {
 
   // /approvals：待我审批的单子（tenant token 代查，点击者本人的 open_id）
   if (normalized === "/approvals") return { name: "approvals" };
+  // /search <关键词>：以本人用户身份搜可见消息（仅私聊、仅本人；首次需 OAuth 授权）
+  const searchMatch = trimmed.match(/^\/search(?:\s+([\s\S]+))?$/);
+  if (searchMatch) return { name: "search", query: (searchMatch[1] || "").trim() };
   // /setup：新工作区配置体检（配置/权限/审批/指令注册/连接健康，仅私聊）
   if (normalized === "/setup") return { name: "setup" };
   // /setup <子命令>：引导向导（wizard/done/code/create/confirm-create/skip-token/token/reset），
@@ -267,6 +271,7 @@ export function getCommandList(): string {
     "/delivery — 设置「正在生成时又收到新消息」怎么处理（排队 / 立即打断，仅私聊）",
     "/sched — 定时任务：到点让 Pi 跑一轮并把结果发回会话（面板 / 新建 / 一句话建任务）",
     "/approvals — 待我审批的单子（卡片里直接同意/拒绝）",
+    "/search <关键词> — 搜你可见的消息（片段/会话/链接/时间，可翻页；仅私聊、仅本人，首次需授权）",
     "/setup — 工作区配置体检：配置/权限/审批定义/指令注册/连接健康，一张卡给修复指引（仅私聊）",
     "/setup wizard — 引导式配置向导：开始/恢复，人类步骤给深链+探针，agent 步骤自动跑（仅私聊、仅发起人）",
     "/setup done — 复检当前人类步骤，探针通过才前进；/setup create → /setup confirm-create 走 Path A 建定义",

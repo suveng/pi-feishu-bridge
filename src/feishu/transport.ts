@@ -36,6 +36,8 @@ export class FeishuTransport {
   private wsFailed = false;
   private botOpenId: string | undefined;
   private readonly chatModeCache = new Map<string, "p2p" | "group" | "topic">();
+  /** chat_id → 会话名（best-effort 缓存；空串表示查过但没名字，避免反复打接口） */
+  private readonly chatNameCache = new Map<string, string>();
   /** 群头像状态同步定时器（每 5 分钟扫一遍需求池） */
   private groupAvatarTimer: ReturnType<typeof setInterval> | undefined;
   /** 本 bot 发出的消息 id，用于 alsoOnReply 判定 parent/root */
@@ -85,6 +87,70 @@ export class FeishuTransport {
   async requestApi<T = any>(args: { url: string; method: string; params?: unknown; data?: unknown }): Promise<T> {
     if (!this.sdkClient) throw new Error("飞书连接未启动，无法调用 API");
     return this.sdkClient.request(args) as Promise<T>;
+  }
+
+  /**
+   * 以用户身份搜消息（SDK im.message.search + withUserAccessToken）。
+   * 必须用 user_access_token（search:message scope）；tenant token 调不了。
+   * 返回原始响应体 {code,msg,data}；HTTP 4xx 会抛错（body 在 error.response.data）。
+   */
+  async searchMessagesWithUserToken(args: {
+    query: string;
+    userAccessToken: string;
+    pageSize?: number;
+    pageToken?: string;
+  }): Promise<any> {
+    if (!this.sdkClient) throw new Error("飞书连接未启动，无法调用 API");
+    const lark = await import("@larksuiteoapi/node-sdk");
+    const params: Record<string, unknown> = {
+      page_size: args.pageSize ?? 15,
+      user_id_type: "open_id",
+    };
+    if (args.pageToken) params.page_token = args.pageToken;
+    return this.sdkClient.im.message.search(
+      { data: { query: args.query }, params },
+      lark.withUserAccessToken(args.userAccessToken),
+    );
+  }
+
+  /**
+   * OAuth 授权码换 user_access_token（SDK client.accessToken.retrieveByAuthorizationCode，
+   * 令牌端点 accounts.feishu.cn/oauth/v3/token，client_id+client_secret 在请求体）。
+   * 失败抛 AccessTokenError（含 code/error/errorDescription）；绝不在此记日志令牌值。
+   */
+  async exchangeOAuthCode(code: string, redirectUri: string): Promise<{
+    accessToken: string; refreshToken?: string; expiresIn?: number; refreshTokenExpiresIn?: number; scope?: string;
+  }> {
+    if (!this.sdkClient) throw new Error("飞书连接未启动，无法调用 API");
+    return this.sdkClient.accessToken.retrieveByAuthorizationCode({ code, redirectUri });
+  }
+
+  /** 刷新 user_access_token（SDK client.accessToken.refresh）。refresh_token 单次使用，返回新值。 */
+  async refreshUserToken(refreshToken: string): Promise<{
+    accessToken: string; refreshToken?: string; expiresIn?: number; refreshTokenExpiresIn?: number; scope?: string;
+  }> {
+    if (!this.sdkClient) throw new Error("飞书连接未启动，无法调用 API");
+    return this.sdkClient.accessToken.refresh({ refreshToken });
+  }
+
+  /**
+   * 会话名（best-effort，im.v1.chat.get，tenant token，需 im:chat:readonly/im:chat）。
+   * 查不到（缺权限/网络）返回 undefined，调用方退回 chat_id 展示，绝不阻塞搜索。
+   */
+  async getChatName(chatId: string): Promise<string | undefined> {
+    if (!this.sdkClient || !chatId) return undefined;
+    const cached = this.chatNameCache.get(chatId);
+    if (cached !== undefined) return cached || undefined;
+    try {
+      const res = await this.sdkClient.im.v1.chat.get({ path: { chat_id: chatId } });
+      const name = typeof res?.data?.name === "string" ? res.data.name : "";
+      this.chatNameCache.set(chatId, name);
+      return name || undefined;
+    } catch (error) {
+      debugLog("feishu.search.chat_name_error", { chatId, error: error instanceof Error ? error.message : String(error) });
+      this.chatNameCache.set(chatId, "");
+      return undefined;
+    }
   }
 
   /**

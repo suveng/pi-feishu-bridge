@@ -43,6 +43,8 @@ import { FeishuApprovalService } from "../../feishu/approval-service.ts";
 import { FeishuSetupService } from "../../feishu/setup-service.ts";
 import { FeishuSetupWizardService } from "../../feishu/setup-wizard-service.ts";
 import { SetupWizardStore } from "../../feishu/setup-wizard-store.ts";
+import { FeishuSearchService } from "../../feishu/search-service.ts";
+import { SearchStore } from "../../feishu/search-store.ts";
 import { FeishuScheduler } from "../../feishu/scheduler.ts";
 import { ScheduleStore } from "../../feishu/schedule-store.ts";
 import { FeishuMeetingService } from "../../feishu/meeting-service.ts";
@@ -174,6 +176,12 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     getVcApi: () => (loadConfig()?.appId ? meetingVcApi : undefined),
     store: new MeetingStore(),
   });
+  // 消息搜索（/search）：以本人 user_access_token 搜可见消息；OAuth 授权 + 令牌生命周期 + owner/私聊门 fail-closed
+  const searchService = new FeishuSearchService({
+    getTransport: () => transport,
+    getConfig: () => loadConfig(),
+    store: new SearchStore(),
+  });
   const messageHandler = new FeishuMessageHandler(conversations, () => transport, bridgeStore, {
     // /sched：定时任务的建/改/删/跑全在飞书里完成
     schedule: scheduleService,
@@ -183,6 +191,8 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     setup: setupService,
     // /meeting：会议机器人（仅私聊、仅发起人；私聊门+owner 门在 service 里 fail-closed）
     meeting: meetingService,
+    // /search：以本人用户身份搜可见消息（仅私聊、仅本人；首次需 OAuth 授权）
+    search: searchService,
     /**
      * 飞书里 `/restart`：换一份新代码继续跑，会话上下文不丢。
      *
@@ -519,6 +529,7 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     gatewayLock.setOnLost(async () => {
       scheduler.stop();
       approvalService.stop();
+      await searchService.stop();
       await transport?.stop();
       transport = undefined;
       gatewayLock = undefined;
@@ -532,7 +543,7 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
       cfg,
       (msg) => messageHandler.handle(msg),
       // 第 4 参把 bridgeStore 交给卡片回调：发版审查的会话要绑到审查群路由上，否则结论回不到群里
-      createCardActionHandler(conversations, () => transport, scheduleService, () => bridgeStore, approvalService, setupService),
+      createCardActionHandler(conversations, () => transport, scheduleService, () => bridgeStore, approvalService, setupService, searchService),
     );
     // 审批实例状态变更事件（approval_instance，v1）→ 审批服务刷新卡片/通知
     transport.setApprovalEventHandler((data) => approvalService.handleInstanceEvent(data));
@@ -595,6 +606,7 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     // 先停调度：否则停服瞬间还会往飞书发一条注定发不出去的卡片
     scheduler.stop();
     approvalService.stop();
+    await searchService.stop();
     await transport?.stop();
     transport = undefined;
     await gatewayLock?.release();
