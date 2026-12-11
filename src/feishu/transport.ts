@@ -10,7 +10,7 @@ import { withRetry } from "./retry.ts";
 import { extractTextFromMsgType } from "./interactive-card.ts";
 import { FeishuCardActionWebhook } from "./card-action-webhook.ts";
 import { sendLocalImage } from "./image-send.ts";
-import { sendLocalFile } from "./file-send.ts";
+import { sendLocalFile, uploadFile } from "./file-send.ts";
 import { readFileSync } from "node:fs";
 import { syncGroupStageAvatars } from "./group-stage.ts";
 import { syncStageAnnouncements } from "./stage-announcement.ts";
@@ -112,6 +112,15 @@ export class FeishuTransport {
       });
       return undefined;
     }
+  }
+
+  /**
+   * 上传一个本地文件（任意类型：pdf/doc/xls/ppt 走对应类型，其余走 stream），返回 file_key。
+   * 用于「把本地生成的 .md 等文件发到群」这类场景；失败返回 undefined 并记日志（不抛）。
+   */
+  async uploadFileResource(filePath: string): Promise<string | undefined> {
+    if (!this.sdkClient) return undefined;
+    return uploadFile(this.sdkClient, filePath);
   }
 
   async start() {

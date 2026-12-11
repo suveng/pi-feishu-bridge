@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { debugLog } from "./debug.ts";
 import { buildReviewSummaryText } from "./dev-notify.ts";
+import { buildReviewMarkdown, reviewMarkdownFileName } from "./dev-notify-file.ts";
 import type { ReplyCard } from "./reply-card.ts";
 import { ReplyCard as ReplyCardCtor } from "./reply-card.ts";
 import { buildReviewPrompt, findReviewKind, type ReviewKind } from "./release-review.ts";
@@ -22,8 +23,20 @@ import { pendingNeeds, versionTasks, type ReleaseTask } from "./release-tasks.ts
 import type { ConversationRuntime } from "./runtime.ts";
 import type { FeishuTransport } from "./transport.ts";
 
-/** 一条汇总消息的发送器（生产 = 开发通知群 webhook，单测 = 假函数） */
-export type ReviewNotify = (text: string) => Promise<{ ok: boolean; error?: string }>;
+/**
+ * 汇总出口的载荷：三份形态一次给全，出口自己选
+ * （生产 = 优先 .md 文件，失败回退 webhook 文本；单测 = 假函数）。
+ */
+export type ReviewNotifyPayload = {
+  /** 纯文本摘要（webhook 兜底用，已压短） */
+  text: string;
+  /** 完整 markdown 报告（发文件用，不截断） */
+  markdown: string;
+  /** 文件名（`.md`） */
+  fileName: string;
+};
+
+export type ReviewNotify = (payload: ReviewNotifyPayload) => Promise<{ ok: boolean; error?: string }>;
 
 /** 一轮审查跑完后的汇总文案（发起回执与最终汇总都用它，口径只写一处） */
 export function formatReviewSuiteReply(suite: ReviewSuiteResult): string {
@@ -264,7 +277,13 @@ export async function runVersionReview(input: {
       answers,
       now: now(),
     });
-    const sent = await input.notify(text);
+    const at = now();
+    const payload: ReviewNotifyPayload = {
+      text,
+      markdown: buildReviewMarkdown({ version: input.version, needCount: needs.length, results, at }),
+      fileName: reviewMarkdownFileName(input.version, at),
+    };
+    const sent = await input.notify(payload);
     notify = sent.ok ? { ok: true } : { ok: false, error: sent.error };
     if (!sent.ok) debugLog("feishu.release.review_notify_failed", { version: input.version, error: sent.error });
   }

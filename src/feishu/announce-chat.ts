@@ -10,13 +10,14 @@ import type { FeishuTransport } from "./transport.ts";
 /** 播报群固定名（用户 2026-12-02 指定：【运营&项目沟通群】） */
 export const ANNOUNCE_GROUP_NAME = "运营&项目沟通群";
 
-/** 按名找群的结果缓存（10 分钟）：关一个版本查一次就够，不必每次翻全部群 */
+/** 按名找群的结果缓存（10 分钟）：关一个版本查一次就够，不必每次翻全部群。
+ * 必须按群名分桶：发版播报群与开发通知群是两个群，共用一个槽位会串台（拿到另一群的 chat_id）。 */
 const CHAT_LOOKUP_TTL_MS = 10 * 60 * 1000;
-let chatLookupCache: { at: number; chatId?: string; error?: string } | undefined;
+const chatLookupCache = new Map<string, { at: number; chatId?: string; error?: string }>();
 
 /** 清查找缓存（单测与「刚把机器人拉进群」后重试用） */
 export function resetAnnounceChatCache(): void {
-  chatLookupCache = undefined;
+  chatLookupCache.clear();
 }
 
 /**
@@ -30,10 +31,9 @@ export async function resolveChat(
   const configured = input.chatId?.trim();
   if (configured) return { ok: true, chatId: configured };
   const name = input.groupName ?? ANNOUNCE_GROUP_NAME;
-  if (chatLookupCache && Date.now() - chatLookupCache.at < CHAT_LOOKUP_TTL_MS) {
-    return chatLookupCache.chatId
-      ? { ok: true, chatId: chatLookupCache.chatId }
-      : { ok: false, error: chatLookupCache.error };
+  const cached = chatLookupCache.get(name);
+  if (cached && Date.now() - cached.at < CHAT_LOOKUP_TTL_MS) {
+    return cached.chatId ? { ok: true, chatId: cached.chatId } : { ok: false, error: cached.error };
   }
   try {
     // 必须翻页：机器人群多时目标群可能在第二页之后，只看第一页会误报「机器人不在群里」
@@ -55,7 +55,7 @@ export async function resolveChat(
     }
     const hit = found;
     if (hit?.chat_id) {
-      chatLookupCache = { at: Date.now(), chatId: hit.chat_id };
+      chatLookupCache.set(name, { at: Date.now(), chatId: hit.chat_id });
       debugLog("feishu.release.announce_chat_found", { name, chatId: hit.chat_id });
       return { ok: true, chatId: hit.chat_id };
     }

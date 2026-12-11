@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runVersionReview } from "../src/feishu/release-review-runner.ts";
+import type { ReviewNotifyPayload } from "../src/feishu/release-review-runner.ts";
 import type { FeishuTransport } from "../src/feishu/transport.ts";
 import type { ConversationRuntime } from "../src/feishu/runtime.ts";
 
@@ -70,21 +71,23 @@ function fakeConversations(options: { reply?: string; error?: string; hang?: boo
   } as unknown as ConversationRuntime;
 }
 
-/** 假通知出口：把收到的汇总文本留在数组里，避免单测真发网络请求 */
+/** 假通知出口：把收到的汇总摘要与 markdown 留在数组里，避免单测真发网络请求 */
 function fakeNotify(ok = true) {
   const texts: string[] = [];
-  const notify = async (text: string) => {
-    texts.push(text);
+  const markdowns: string[] = [];
+  const notify = async (payload: ReviewNotifyPayload) => {
+    texts.push(payload.text);
+    markdowns.push(payload.markdown);
     return ok ? { ok: true } : { ok: false, error: "webhook 挂了" };
   };
-  return { notify, texts };
+  return { notify, texts, markdowns };
 }
 
 test("TC-F-RELEASE-002-35 七套跑完只发一条汇总：失败的也写清原因，不建群不发群消息", async () => {
   const root = makePool();
   addNeed(root, "待发布", "R-A", "1.0");
   const { transport, chatCalls, calls } = fakeTransport();
-  const { notify, texts } = fakeNotify();
+  const { notify, texts, markdowns } = fakeNotify();
   const suite = await runVersionReview({
     transport,
     poolRoot: root,
@@ -112,6 +115,10 @@ test("TC-F-RELEASE-002-35 七套跑完只发一条汇总：失败的也写清原
   assert.match(summary, /发版审查结果 · 1\.0/, "汇总要说清是哪一版");
   assert.match(summary, /通过 0，失败 2/, "通过/失败数要写清");
   assert.match(summary, /模型挂了/, "失败原因必须进汇总");
+  // .md 文档里失败原因要单独成块，方便下载后直接定位（2026-12-11 改为发 md 文件）
+  assert.match(markdowns[0], /^# 发版审查结果 · 1\.0/m, "md 顶部要有标题");
+  assert.match(markdowns[0], /\| 1 \| .+ \| ❌ 失败 \|/, "汇总表要标出失败的套");
+  assert.match(markdowns[0], /失败原因：/, "每套失败原因要单列");
 
   const store = JSON.parse(readFileSync(join(root, "版本审查.json"), "utf8")) as Record<
     string,
@@ -253,7 +260,7 @@ test("TC-F-RELEASE-002-38 成功的套把模型结论摘要进汇总，未跑成
   const root = makePool();
   addNeed(root, "待发布", "R-A", "1.0");
   const { transport } = fakeTransport();
-  const { notify, texts } = fakeNotify();
+  const { notify, texts, markdowns } = fakeNotify();
   const suite = await runVersionReview({
     transport,
     poolRoot: root,
@@ -269,4 +276,8 @@ test("TC-F-RELEASE-002-38 成功的套把模型结论摘要进汇总，未跑成
   assert.match(summary, /通过 3，失败 0/);
   assert.match(summary, /首次进入白屏/, "成功套的结论摘要要进汇总");
   assert.doesNotMatch(summary, /##/, "汇总里不许带 markdown 标题符号（群内纯文本渲染不出）");
+  // 同一个出口还给了完整 md：模型原文的标题必须保留，不被压平成一行（用户 2026-12-11：现在的不完整）
+  assert.match(markdowns[0], /## 结论/, "md 文档保留模型原文的标题结构");
+  assert.match(markdowns[0], /## 1\. /, "每套结论在 md 里单独成节");
+  assert.match(markdowns[0], /\| 1 \| .+ \| ✅ 通过 \|/, "汇总表要列每套结果");
 });
