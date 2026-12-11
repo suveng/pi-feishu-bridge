@@ -12,6 +12,8 @@ import { ReplyCard, resolveCardTarget } from "./reply-card.ts";
 import type { FeishuBridgeStore } from "./bridge-store.ts";
 import type { FeishuTransport } from "./transport.ts";
 import { handleFeishuCommand } from "./message-commands.ts";
+import { buildIntakeDraftInstruction, detectSetWithoutDraft, sendIntakeCardAfterDraft } from "./pool-intake-auto.ts";
+import type { PendingIntake } from "./pool-intake-auto.ts";
 import type { FeishuMessageHandlerHooks } from "./message-commands.ts";
 import type { FeishuMessage } from "./types.ts";
 
@@ -54,6 +56,11 @@ export class FeishuMessageHandler {
      * done → DONE，failed → CRY，ignored（去重命中 / 空消息）→ 直接摘掉。
      */
     let outcome: "done" | "failed" | "ignored" = "ignored";
+    /**
+     * `/set` 且当前没有草稿：不弹空表单，改为让 pi 先落地草稿，这一轮跑完桥接自己弹入集卡
+     * （2026-12-11 黄智样：有草稿用草稿，没草稿也应该能加进任务集）
+     */
+    let pendingIntake: PendingIntake | undefined;
     /** 本地包装 markFeishuMessage：顺手记下结局，避免每个出口各写一遍 */
     const mark = async (status: "replied" | "ignored" | "failed", error?: string) => {
       if (status === "replied") outcome = "done";
@@ -110,10 +117,17 @@ export class FeishuMessageHandler {
           return;
         }
         if (text) {
-          const handled = await this.handleCommand(msg, key, text);
-          if (handled) {
-            await mark("replied");
-            return;
+          // 先用正则挡一道：只有真正的 `/set`（后面跟空白或结束）才去问工作区目录，
+          // 否则 `/setup` 这类命令会白跑一次 getStatus（测试桩里没有这个方法，会直接抛）
+          if (/^\/set(?:\s|$)/.test(text.trim())) {
+            pendingIntake = detectSetWithoutDraft(text, this.conversations.getStatus(key).cwd);
+          }
+          if (!pendingIntake) {
+            const handled = await this.handleCommand(msg, key, text);
+            if (handled) {
+              await mark("replied");
+              return;
+            }
           }
         }
       }
@@ -142,6 +156,9 @@ export class FeishuMessageHandler {
         await mark("replied");
         return;
       }
+
+      // 改写放在去重之后：两条一模一样的 /set 仍按原文判重，不会被改写后的长文本掩盖
+      if (pendingIntake) text = buildIntakeDraftInstruction(pendingIntake);
 
       const model = await this.conversations.getSelectedModel(key);
       const modelSupportsImage = Boolean(model?.supportsImage);
@@ -202,6 +219,15 @@ export class FeishuMessageHandler {
         card,
         useStreaming ? (delta) => card.append(delta) : undefined,
       );
+      if (pendingIntake) {
+        await sendIntakeCardAfterDraft({
+          transport,
+          chatId: msg.chatId,
+          messageId: msg.messageId,
+          ...(msg.chatType ? { chatType: msg.chatType } : {}),
+          pending: pendingIntake,
+        });
+      }
       await mark("replied");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
