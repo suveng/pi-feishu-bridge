@@ -348,6 +348,7 @@ export function loadBaseConfig(): FeishuConfig | undefined {
       releaseAnnounceChatId: env("RELEASE_ANNOUNCE_CHAT_ID")?.trim() || undefined,
       // 开发通知群 webhook：env 分支也要认，否则用 FEISHU_APP_ID 启的实例无从配置
       devNotifyWebhook: env("DEV_NOTIFY_WEBHOOK")?.trim() || undefined,
+      devNotifyChatId: env("DEV_NOTIFY_CHAT_ID")?.trim() || undefined,
       reactEmoji: env("REACT_EMOJI") || DEFAULT_CONFIG.reactEmoji,
       autoStart: env("AUTO_START") ? env("AUTO_START") !== "0" : DEFAULT_CONFIG.autoStart,
       parseInteractiveCards: parseBool(env("PARSE_INTERACTIVE_CARDS"), DEFAULT_CONFIG.parseInteractiveCards!),
@@ -398,6 +399,8 @@ export function loadBaseConfig(): FeishuConfig | undefined {
     // 开发通知群 webhook：版本审查结论汇总的出口（2026-12-11）。
     // 这个函数的入参是**显式字段白名单**，不在这里搬一次，config.pi.json 里写了也会被静默丢弃。
     devNotifyWebhook: typeof cfg.devNotifyWebhook === "string" ? cfg.devNotifyWebhook.trim() || undefined : undefined,
+    // 开发通知群 chat_id：结论 .md 走群消息（机器人已在群里，写死比按群名查稳）
+    devNotifyChatId: typeof cfg.devNotifyChatId === "string" ? cfg.devNotifyChatId.trim() || undefined : undefined,
     reactEmoji: cfg.reactEmoji || DEFAULT_CONFIG.reactEmoji,
     autoStart: cfg.autoStart ?? DEFAULT_CONFIG.autoStart,
     parseInteractiveCards: cfg.parseInteractiveCards,

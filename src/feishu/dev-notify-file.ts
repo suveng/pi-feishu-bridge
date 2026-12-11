@@ -17,7 +17,8 @@ import type { ReviewRunResult } from "./release-review-runner.ts";
 import type { FeishuTransport } from "./transport.ts";
 
 /** 审查结论固定发到这个名字的群（用户 2026-12-11 指定） */
-export const DEV_NOTIFY_GROUP_NAME = "开发通知群";
+/** 群的真实名字就叫「开发通知」（不是「开发通知群」）；配了 devNotifyChatId 时根本用不到它 */
+export const DEV_NOTIFY_GROUP_NAME = "开发通知";
 
 /** 生成时间用上海时区展示：群里的人看的是本地时间，UTC 会造成「昨天的审查」误读 */
 function formatAt(at: Date): string {

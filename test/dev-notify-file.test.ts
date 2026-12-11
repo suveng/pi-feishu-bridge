@@ -106,7 +106,7 @@ test("TC-F-RELEASE-002-56 机器人不在开发通知群：报出可读原因，
   const { transport, calls, uploads } = fakeTransport({ chats: [{ chat_id: "oc_other", name: "别的群" }] });
   const sent = await sendReviewMarkdownToGroup({ transport, markdown: "# x", fileName: "a.md" });
   assert.equal(sent.ok, false);
-  assert.match(String(sent.error), /机器人不在【开发通知群】里/);
+  assert.match(String(sent.error), new RegExp(`机器人不在【${DEV_NOTIFY_GROUP_NAME}】里`));
   assert.equal(uploads.length, 0);
   assert.equal(calls.filter((call) => call.url === "/open-apis/im/v1/messages").length, 0);
 });
@@ -118,4 +118,20 @@ test("TC-F-RELEASE-002-57 上传失败（缺权限/网络）：明确说上传�
   assert.equal(sent.ok, false);
   assert.match(String(sent.error), /上传 \.md 文件失败/);
   assert.equal(calls.filter((call) => call.url === "/open-apis/im/v1/messages").length, 0);
+});
+
+test("TC-F-RELEASE-002-58 配了 devNotifyChatId：直接用 chat_id 发，不再翻群列表", async () => {
+  resetAnnounceChatCache();
+  const { transport, calls } = fakeTransport({ chats: [] });
+  const sent = await sendReviewMarkdownToGroup({
+    transport,
+    markdown: "# x",
+    fileName: "a.md",
+    chatId: "oc_configured",
+  });
+  assert.equal(sent.ok, true, sent.error);
+  assert.equal(sent.chatId, "oc_configured");
+  assert.equal(calls.filter((call) => call.url === "/open-apis/im/v1/chats").length, 0, "配了 chat_id 就不该再查群");
+  const message = calls.find((call) => call.url === "/open-apis/im/v1/messages");
+  assert.equal((message?.data as { receive_id: string }).receive_id, "oc_configured");
 });

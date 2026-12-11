@@ -158,8 +158,10 @@ export function createCardActionHandler(
         const operatorName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
         // 2026-12-11 黄智样定：不再建群；结论以 .md 文件发【开发通知群】，文件发不出去才回退 webhook 文本
         const notifyWebhook = loadConfig()?.devNotifyWebhook?.trim() ?? "";
+        const notifyChatId = loadConfig()?.devNotifyChatId?.trim() || undefined;
         const notify: ReviewNotify = async ({ text, markdown, fileName }) => {
-          const fileSent = await sendReviewMarkdownToGroup({ transport, markdown, fileName });
+          // chat_id 命中就直接发，跳过按群名翻列表（群改名 / 权限不足都不影响）
+          const fileSent = await sendReviewMarkdownToGroup({ transport, markdown, fileName, chatId: notifyChatId });
           if (fileSent.ok) return { ok: true };
           if (!notifyWebhook) return { ok: false, error: fileSent.error };
           const fallback = await sendDevNotifyText(notifyWebhook, text);
@@ -171,7 +173,7 @@ export function createCardActionHandler(
         };
         await transport.sendText(
           action.chatId ?? "",
-          `已开始 ${selection.kinds.length} 套审查（版本 ${releaseAction.version}，操作人 ${operatorName}）：结论汇总后会以 .md 文件发到【开发通知群】，过程见下方的审查卡片。`,
+          `已开始 ${selection.kinds.length} 套审查（版本 ${releaseAction.version}，操作人 ${operatorName}）：结论汇总后会以 .md 文件发到【开发通知】群，过程见下方的审查卡片。`,
         );
         // 卡片回调是同步等 URL 的：先回执，再后台跑，跑完把汇总补一条
         void runVersionReview({

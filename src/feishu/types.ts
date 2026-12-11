@@ -42,6 +42,11 @@ export type FeishuConfig = {
    * 而那个群已有打包通知用的 webhook，复用即零配置。代价：只能发纯文本，没有卡片与按钮。
    */
   devNotifyWebhook?: string;
+  /**
+   * 开发通知群的 chat_id（oc_ 开头）：结论 .md 文件用群消息发（2026-12-11 黄智样定）。
+   * 写死最稳 —— 机器人已在群里，按群名查会被改名或重名拖累；缺省才退回按群名查。
+   */
+  devNotifyChatId?: string;
   reactEmoji?: string;
   autoStart?: boolean;
   /** Long-task notice threshold in seconds (0 disables). */
