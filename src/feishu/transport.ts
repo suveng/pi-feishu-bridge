@@ -9,6 +9,7 @@ import { buildMarkdownCardParts, buildPostMessages, chooseMessageMode } from "./
 import { withRetry } from "./retry.ts";
 import { extractTextFromMsgType } from "./interactive-card.ts";
 import { FeishuCardActionWebhook } from "./card-action-webhook.ts";
+import { createSanitizingSdkLogger } from "./sdk-logger.ts";
 import { sendLocalImage } from "./image-send.ts";
 import { sendLocalFile, uploadFile } from "./file-send.ts";
 import { readFileSync } from "node:fs";
@@ -200,6 +201,9 @@ export class FeishuTransport {
       appType: lark.AppType.SelfBuild,
       domain,
       loggerLevel: lark.LoggerLevel.error,
+      // F2（评审）：默认 console logger 会把网络错误的原始 AxiosError 整个 inspect 出来，
+      // config.data 里的 client_secret/refresh_token/code 会明文落 daemon.log；改用脱敏 logger。
+      logger: createSanitizingSdkLogger(),
     });
 
     await this.probeBotOpenId();
@@ -266,6 +270,8 @@ export class FeishuTransport {
       appSecret: this.config.appSecret,
       domain,
       loggerLevel: lark.LoggerLevel.error,
+      // F2：WSClient 同样会拿 appSecret 换 token，错误日志同样脱敏。
+      logger: createSanitizingSdkLogger(),
       handshakeTimeoutMs: cfg.wsHandshakeTimeoutMs ?? DEFAULT_WS_HANDSHAKE_TIMEOUT_MS,
       wsConfig: { pingTimeout: cfg.wsPingTimeoutSec ?? DEFAULT_WS_PING_TIMEOUT_SEC },
       onReady: () => {

@@ -40,14 +40,23 @@ function accountsHost(domain: Domain | undefined): string {
   return domain === "lark" ? "accounts.larksuite.com" : "accounts.feishu.cn";
 }
 
-/** 消息深链 applink 主机（飞书客户端「消息链接」scheme，token 取 message_id）。 */
-export function messageApplinkHost(domain: Domain | undefined): string {
+/** applink 主机（飞书客户端应用链接）。 */
+export function applinkHost(domain: Domain | undefined): string {
   return domain === "lark" ? "applink.larksuite.com" : "applink.feishu.cn";
 }
 
-/** 单条消息的客户端深链：点击在飞书里定位到该消息。 */
-export function messageLink(messageId: string, domain?: Domain): string {
-  return `https://${messageApplinkHost(domain)}/client/message/link/open?token=${encodeURIComponent(messageId)}`;
+/**
+ * 所在会话的客户端深链：官方「打开聊天页面」applink（openChatId，飞书 ≥3.9.0）。
+ * https://open.feishu.cn/document/uAjLw4CM/uYjL24iN/applink-protocol/supported-protocol/open-a-chat-page
+ *
+ * 评审 F4：**不做消息级定位**——客户端「复制消息链接」的
+ * `client/message/link/open?token=` 中 token 是不透明加密值，无公开生成 API
+ * （larksuite/cli#1031），塞原始 message_id 客户端无法解析；改用有官方文档的会话级深链，
+ * 卡片文案同步软化（「打开所在会话」而非「打开这条消息」）。搜索命中的会话 owner 必然已在其中，
+ * 满足该 applink「仅能打开已加入会话」的限制。
+ */
+export function chatLink(chatId: string, domain?: Domain): string {
+  return `https://${applinkHost(domain)}/client/chat/open?openChatId=${encodeURIComponent(chatId)}`;
 }
 
 /** 控制台「安全设置」深链（重定向 URL 白名单在此配置）。 */

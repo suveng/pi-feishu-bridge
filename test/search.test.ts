@@ -7,7 +7,9 @@
  *   - TC-SEARCH-07 owner 门（翻页按钮）：非发起人点击 → 拒绝，零搜索；
  *   - TC-SEARCH-08 私聊门（按钮，fail-closed）：群聊/抛错/业务码非0/缺chatId → 拒绝，零搜索；
  *   - TC-SEARCH-10/11/12 state 门：未知/过期/已用过的 state → 拒绝，零换 token；
- *   - TC-SEARCH-16 令牌刷新失败 → 删令牌 + 重新授权，绝不拿旧令牌搜索。
+ *   - TC-SEARCH-16 令牌刷新失败 → 删令牌 + 重新授权，绝不拿旧令牌搜索；
+ *   - TC-SEARCH-31 F1 转发卡门：结果卡转发到群/其他会话后点翻页 → 拒绝（查点击发生地，非原会话）；
+ *   - TC-SEARCH-32 F3 跨 owner 隔离：只存 A 令牌时 B /search → B 的授权卡，零搜索，A 令牌不变。
  * 其余：命令解析/注册表、授权卡内容、OAuth 换 token 落盘、令牌自动刷新、结果卡/分页、
  *       无结果/缺权限/接口错误卡、store 归一化 fail-closed、卡片不含令牌值、loopback 服务器路由。
  */
@@ -260,16 +262,42 @@ test("TC-SEARCH-08 私聊门（翻页按钮，fail-closed）：群聊/抛错/业
     const f = makeFixture({ token: validToken(), chatRoute });
     const sid = await withSession(f);
     f.searchCalls.length = 0;
-    // 缺 chatId：把会话的 chatId 抹掉（模拟卡片转发后拿不到会话）
-    if (variant === "no-chatid") {
-      const s = f.store.getSession(sid)!;
-      f.store.saveSession({ ...s, chatId: "" });
-    }
-    const result: any = await f.service.handleAction({ messageId: "om_b", chatId: "oc_x", operatorOpenId: OWNER, value: { action: "pi_feishu_search_next", sid } });
+    // 点击发生地与原会话一致（oc_p2p），让 chatKind 复核路径真正走到；
+    // no-chatid：点击发生地缺失 → unknown → 拒绝。
+    const result: any = await f.service.handleAction({
+      messageId: "om_b", chatId: variant === "no-chatid" ? undefined : "oc_p2p",
+      operatorOpenId: OWNER, value: { action: "pi_feishu_search_next", sid },
+    });
     assert.equal(result?.toast?.type, "error", `${variant} 必须 fail-closed 拒绝`);
     assert.match(result.toast.content, /私聊|会话/);
     assert.equal(f.searchCalls.length, 0, `${variant} 被拒后绝不搜索`);
   }
+});
+
+test("TC-SEARCH-31 F1 转发卡门（必红自检）：结果卡转发到群/其他会话后点下一页 → 拒绝，零搜索", async () => {
+  // 评审复现的攻击：owner 把结果卡转发到群，在群里点「下一页」。
+  // 旧实现查 session.chatId（原私聊）→ p2p → 放行，私有结果泄进群。新实现必须查点击发生地。
+  const chatRoute: Route = (args) => ({
+    code: 0,
+    // 只有转发到的群是 group；oc_other_p2p 也是 p2p（验证「点击地≠原会话」双保险独立生效）
+    data: { chat_mode: args.url.endsWith("oc_group_fwd") ? "group" : "p2p" },
+  });
+  const f = makeFixture({ token: validToken(), chatRoute });
+  const sid = await withSession(f);
+  f.searchCalls.length = 0;
+  // ① 转发到群：点击发生地是群（chatKind=group）→ 拒绝
+  const fwdGroup: any = await f.service.handleAction({ messageId: "om_b", chatId: "oc_group_fwd", operatorOpenId: OWNER, value: { action: "pi_feishu_search_next", sid } });
+  assert.equal(fwdGroup?.toast?.type, "error");
+  assert.match(fwdGroup.toast.content, /私聊|转发/);
+  assert.equal(f.searchCalls.length, 0, "转发到群后点翻页绝不搜索");
+  // ② 转发到另一个私聊（chatKind 仍是 p2p）：点击发生地 ≠ 原会话 → 双保险拒绝
+  const fwdP2p: any = await f.service.handleAction({ messageId: "om_b", chatId: "oc_other_p2p", operatorOpenId: OWNER, value: { action: "pi_feishu_search_next", sid } });
+  assert.equal(fwdP2p?.toast?.type, "error");
+  assert.equal(f.searchCalls.length, 0, "转发到其他私聊也绝不搜索");
+  // ③ 原私聊里点：正常放行（不误伤合法路径）
+  const ok: any = await f.service.handleAction({ messageId: "om_b", chatId: "oc_p2p", operatorOpenId: OWNER, value: { action: "pi_feishu_search_next", sid } });
+  assert.ok(ok?.header, "原私聊翻页必须正常返回结果卡");
+  assert.equal(f.searchCalls.length, 1);
 });
 
 test("TC-SEARCH-09 未知搜索动作 → fail-closed toast；前缀命中分派；value 白名单", async () => {
@@ -368,7 +396,8 @@ test("TC-SEARCH-15 有效令牌 → 直接搜索（带 user token）；结果卡
   assert.match(card.header.title.content, /消息搜索/);
   const text = cardText(card);
   assert.ok(text.includes("项目群"), "会话名");
-  assert.ok(text.includes("applink.feishu.cn/client/message/link/open?token=om_1"), "消息深链");
+  assert.ok(text.includes("applink.feishu.cn/client/chat/open?openChatId=oc_1"), "所在会话深链（官方 chat applink，F4）");
+  assert.ok(!text.includes("client/message/link/open"), "不得再用不透明 token 的消息级 applink");
   assert.ok(text.includes("**团建**"), "命中关键词加粗");
   assert.ok(!text.includes("u-valid"), "卡片不含令牌值");
 });
@@ -555,4 +584,58 @@ test("TC-SEARCH-30 回调服务器 handler 抛错 → 500 通用页，不回显�
   } finally {
     await server.stop();
   }
+});
+/* ---------------- F3 跨 owner 令牌隔离（必红自检对象） ---------------- */
+
+test("TC-SEARCH-32 F3 令牌按 owner 隔离（必红自检）：只存 A 的令牌，B /search → B 的授权卡，零搜索，A 令牌不变", async () => {
+  const f = makeFixture({ token: validToken() });  // 只有 OWNER(A) 的令牌
+  const before = f.store.getToken(OWNER);
+  const card: any = await run(f, "/search 团建", OTHER);  // B 发起
+  assert.match(card.header.title.content, /授权/, "B 无令牌必须收到自己的授权卡");
+  assert.equal(f.searchCalls.length, 0, "绝不拿 A 的令牌替 B 搜索");
+  assert.deepEqual(f.store.getToken(OWNER), before, "A 的令牌必须原样不动");
+  assert.equal(f.store.getToken(OTHER), undefined, "B 没有令牌");
+  // B 的授权请求绑定 B 自己（state 的 owner 是 B，不是 A）
+  const pending = Object.values(f.store.get().pending);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].ownerOpenId, OTHER);
+  // A 自己搜仍正常（隔离不误伤）
+  const ok: any = await run(f, "/search 团建", OWNER);
+  assert.match(ok.header.title.content, /消息搜索/);
+  assert.equal(f.searchCalls.length, 1);
+  assert.equal(f.searchCalls[0].userAccessToken, "u-valid");
+});
+
+/* ---------------- F5 并发刷新串行化 / stop 竞态 ---------------- */
+
+test("TC-SEARCH-33 F5 并发搜索共享一次刷新：refresh_token 单次使用，绝不双刷，令牌不被败者删掉", async () => {
+  const f = makeFixture({ token: validToken({ accessExpiresAt: Date.now() - 1000 }) });
+  const origRefresh = f.transport.refreshUserToken;
+  f.transport.refreshUserToken = async (rt: string) => {
+    await new Promise((r) => setTimeout(r, 30));  // 拉长在途窗口，制造并发竞态
+    return origRefresh(rt);
+  };
+  const [a, b] = await Promise.all([run(f, "/search 团建"), run(f, "/search 预算")]);
+  assert.equal(f.refreshCalls.length, 1, "并发只允许一次刷新（拆掉在途锁这里变红）");
+  assert.equal(f.refreshCalls[0].refreshToken, "u-refresh");
+  const token = f.store.getToken(OWNER);
+  assert.equal(token?.accessToken, "u-access-new", "胜者落的新令牌不得被败者删掉");
+  assert.equal(token?.refreshToken, "u-refresh-new");
+  assert.equal(f.searchCalls.length, 2);
+  for (const call of f.searchCalls) assert.equal(call.userAccessToken, "u-access-new");
+  assert.match((a as any).header.title.content, /消息搜索/);
+  assert.match((b as any).header.title.content, /消息搜索/);
+});
+
+test("TC-SEARCH-34 F5 stop() 等待在途启动：回调服务器不孤儿，端口随后可再绑定", async () => {
+  const f = makeFixture();
+  const port = (f.service as any).deps.oauthPort as number;
+  // 触发授权（内部启动回调服务器），不 await，立刻 stop —— 命中「启动在途」窗口
+  const pending = f.service.handleCommand(msg("/search 团建"), { query: "团建" });
+  await f.service.stop();
+  await pending;
+  // 端口必须已释放：能再绑上就说明没有孤儿监听
+  const probe = new SearchOAuthServer(port, async () => ({ status: 200, html: "ok" }));
+  await probe.start();  // 若有孤儿监听这里 EADDRINUSE 抛错
+  await probe.stop();
 });

@@ -111,6 +111,12 @@ export class FeishuSearchService {
   private oauthServer: SearchOAuthServer | undefined;
   /** 回调服务器启动在途锁：并发授权请求只起一个服务器。 */
   private startingServer: Promise<SearchOAuthServer> | undefined;
+  /** F5：按 owner 串行化刷新——refresh_token 单次使用，并发搜索共享同一次刷新，
+   * 避免两个并发各自消费同一个 refresh_token、败者把胜者刚落的令牌删掉。 */
+  private readonly refreshInFlight = new Map<string, Promise<string | undefined>>();
+  /** F5：stop() 置位；阻止 stop 之后才到达的在途命令再拉起孤儿回调服务器。
+   * 每次新命令/按钮入口重新激活（适配器 stop/start 复用同一 service 实例，重启后必须能再授权）。 */
+  private stopped = false;
 
   constructor(deps: SearchServiceDeps) {
     this.deps = deps;
@@ -120,6 +126,7 @@ export class FeishuSearchService {
 
   /** 命令入口（message-handler 已拦群聊；这里再复核一次，纵深防御）。返回卡片或纯文本。 */
   async handleCommand(msg: FeishuMessage, cmd: { query?: string }): Promise<object | string> {
+    this.stopped = false;
     const gate = this.gateCommand(msg);
     if (gate.reason) return gate.reason;
     const owner = gate.owner!;
@@ -137,6 +144,7 @@ export class FeishuSearchService {
 
   /** 卡片按钮入口：owner 门 + 私聊门（fail-closed）都在服务端，不信任命令侧的门。 */
   async handleAction(action: FeishuCardAction): Promise<object | void> {
+    this.stopped = false;
     const value = parseSearchActionValue(action.value);
     if (!value) {
       if (isSearchActionValue(action.value)) return toast("error", "未知的搜索动作，已拒绝执行。");
@@ -208,8 +216,13 @@ export class FeishuSearchService {
     }
   }
 
-  /** 桥接停止时关掉回调服务器。 */
+  /** 桥接停止时关掉回调服务器。F5：启动在途时先等它落地再关，避免孤儿 loopback 监听。 */
   async stop(): Promise<void> {
+    this.stopped = true;
+    const starting = this.startingServer;
+    if (starting) {
+      try { await starting; } catch {}
+    }
     await this.oauthServer?.stop();
     this.oauthServer = undefined;
     this.startingServer = undefined;
@@ -229,22 +242,27 @@ export class FeishuSearchService {
   private async gateAction(action: FeishuCardAction, value: SearchActionValue): Promise<GateResult> {
     const operator = String(action.operatorOpenId ?? "").trim();
     if (!operator) return { reason: "无法确认点击者身份，已拒绝执行（fail-closed）。" };
+    // F1（评审）：私聊门必须用**点击发生地**会话（action.chatId），不能用会话记录里的原始会话——
+    // 卡片被转发到群后在那里点「下一页」，action.chatId 是群，必须拒绝，否则私有结果会泄进群。
+    // 与 setup-wizard-service.ts gateAction 同口径。
+    const clickChatId = String(action.chatId ?? "").trim();
     let owner: string;
-    let chatId: string;
     let session: SearchSession | undefined;
     if (value.action === "pi_feishu_search_next") {
       session = this.deps.store.getSession(value.sid);
       if (!session) return { reason: "搜索会话已过期，请重新发送 /search。" };
       owner = session.ownerOpenId;
-      chatId = session.chatId;
       if (operator !== owner) {
         return { reason: "该搜索仅发起人（owner）可翻页：卡片被他人点击已拒绝。" };
       }
+      // 双保险：点击发生地必须就是发起搜索的原私聊会话（转发到任何其他会话一律拒绝）。
+      if (clickChatId !== session.chatId) {
+        return { reason: "搜索仅原私聊会话可用：卡片被转发到其他会话后点击会被拒绝，请回到原私聊操作。" };
+      }
     } else {
       owner = operator;
-      chatId = String(action.chatId ?? "");
     }
-    const kind = await this.chatKind(chatId);
+    const kind = await this.chatKind(clickChatId);
     if (kind !== "p2p") {
       return {
         reason: kind === "group"
@@ -252,7 +270,7 @@ export class FeishuSearchService {
           : "无法确认当前会话类型，已拒绝执行（仅支持私聊，fail-closed）。",
       };
     }
-    return { owner, chatId, session };
+    return { owner, chatId: clickChatId, session };
   }
 
   /** 服务端复核会话类型（与向导同口径）：拿不到/失败/业务码非0 → unknown → 拒绝。 */
@@ -261,7 +279,7 @@ export class FeishuSearchService {
     const transport = this.deps.getTransport();
     if (!transport) return "unknown";
     try {
-      const res = await transport.requestApi({ url: `/open-apis/im/v1/chats/${chatId}`, method: "GET" });
+      const res = await transport.requestApi({ url: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`, method: "GET" });
       if (res?.code !== 0) return "unknown";
       return res?.data?.chat_mode === "p2p" ? "p2p" : "group";
     } catch {
@@ -283,18 +301,27 @@ export class FeishuSearchService {
       this.deps.store.deleteToken(owner);
       return undefined;
     }
-    try {
-      const resp = await transport.refreshUserToken(rec.refreshToken!);
-      this.storeToken(owner, resp);
-      debugLog("feishu.search.token_refreshed", { owner });
-      return resp.accessToken;
-    } catch (error) {
-      const info = extractSearchError(error);
-      debugLog("feishu.search.token_refresh_failed", { owner, code: info.code });
-      // 刷新失败（refresh_token 过期/被撤销/已用）→ 删令牌，触发重新授权。
-      this.deps.store.deleteToken(owner);
-      return undefined;
-    }
+    // F5：同一 owner 已有刷新在途 → 共享同一次刷新（refresh_token 单次使用，绝不并发双刷）。
+    const inFlight = this.refreshInFlight.get(owner);
+    if (inFlight) return inFlight;
+    const task = (async () => {
+      try {
+        const resp = await transport.refreshUserToken(rec.refreshToken!);
+        this.storeToken(owner, resp);
+        debugLog("feishu.search.token_refreshed", { owner });
+        return resp.accessToken;
+      } catch (error) {
+        const info = extractSearchError(error);
+        debugLog("feishu.search.token_refresh_failed", { owner, code: info.code });
+        // 刷新失败（refresh_token 过期/被撤销/已用）→ 删令牌，触发重新授权。
+        this.deps.store.deleteToken(owner);
+        return undefined;
+      } finally {
+        this.refreshInFlight.delete(owner);
+      }
+    })();
+    this.refreshInFlight.set(owner, task);
+    return task;
   }
 
   private storeToken(owner: string, resp: TokenResponse): void {
@@ -411,6 +438,9 @@ export class FeishuSearchService {
   }
 
   private async ensureOAuthServer(): Promise<SearchOAuthServer> {
+    // F5：stop() 已发生（包括 stop 先于本命令到达 ensureOAuthServer 的窗口）→ 不再拉起服务器，
+    // 避免孤儿 loopback 监听；prepareAuthCard 会把这个错误转成可读错误卡。
+    if (this.stopped) throw new Error("搜索服务已停止，无法启动授权回调");
     if (this.oauthServer?.isRunning()) return this.oauthServer;
     if (this.startingServer) return this.startingServer;
     const config = this.deps.getConfig();

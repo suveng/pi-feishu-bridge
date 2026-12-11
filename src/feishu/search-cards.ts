@@ -8,7 +8,7 @@
  * 卡片与日志绝不出现 access_token / refresh_token / code / state 的值。
  */
 import { sharedCardConfig } from "./cards.ts";
-import { messageLink } from "./search-oauth.ts";
+import { chatLink } from "./search-oauth.ts";
 import type { Domain } from "./types.ts";
 
 export type SearchActionValue =
@@ -135,7 +135,8 @@ function formatTime(iso?: string): string {
   return d.toLocaleString("zh-CN", { hour12: false });
 }
 
-/** 搜索结果卡：每条片段 + 会话名 + 时间 + 消息深链；hasMore 时给「下一页」按钮（只带 sid）。 */
+/** 搜索结果卡：每条片段 + 会话名 + 时间 + 「打开所在会话」深链（官方 chat applink，F4）；
+ * hasMore 时给「下一页」按钮（只带 sid）。消息级定位不可用（token 不透明，见 search-oauth.ts）。 */
 export function buildSearchResultsCard(args: SearchResultsCardArgs): object {
   const elements: any[] = [];
   const summary = [`关键词：**${escapeMd(args.query)}**`, `第 ${args.page} 页`];
@@ -147,12 +148,12 @@ export function buildSearchResultsCard(args: SearchResultsCardArgs): object {
   } else {
     args.hits.forEach((hit, i) => {
       const chatLabel = hit.chatName ? escapeMd(hit.chatName) : (hit.chatId ? `会话 ${hit.chatId}` : "未知会话");
-      const link = messageLink(hit.messageId, args.domain);
-      elements.push(md([
+      const lines = [
         `**${(args.page - 1) * 10 + i + 1}. ${chatLabel}** · ${formatTime(hit.createTime)}`,
         renderSnippet(hit.snippet),
-        `[在飞书中打开这条消息](${link})`,
-      ].join("\n")));
+      ];
+      if (hit.chatId) lines.push(`[打开所在会话](${chatLink(hit.chatId, args.domain)})`);
+      elements.push(md(lines.join("\n")));
       if (i < args.hits.length - 1) elements.push({ tag: "hr" });
     });
   }

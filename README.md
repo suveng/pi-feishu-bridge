@@ -307,8 +307,10 @@ open.feishu.cn 官方文档 + `@larksuiteoapi/node-sdk` typed `vc.bot.*` + 一�
 ### 消息搜索（/search）
 
 私聊发 `/search <关键词>`，以**你本人的用户身份**（`user_access_token`）搜索你可见的消息
-（`src/feishu/search-*.ts`，SDK `im.message.search`）。结果卡含命中片段、会话名、消息深链与时间，
-可点「下一页」翻页。命令与按钮**仅本人在私聊可用**（owner + 私聊门全 fail-closed，口径同 /setup 向导）。
+（`src/feishu/search-*.ts`，SDK `im.message.search`）。结果卡含命中片段、会话名、时间与
+「打开所在会话」深链（官方「打开聊天页面」applink），可点「下一页」翻页。
+命令与按钮**仅本人在私聊可用**（owner + 私聊门全 fail-closed，口径同 /setup 向导；
+翻页门用**点击发生地**会话复核，结果卡转发到群后点翻页会被拒绝）。
 
 **首次使用需一次 OAuth 授权**（无有效令牌时自动发授权卡）：
 
@@ -330,6 +332,11 @@ open.feishu.cn 官方文档 + `@larksuiteoapi/node-sdk` typed `vc.bot.*` + 一�
   **卡片与日志绝不出现令牌/code/state 的值**。
 - **隐私**：搜索只能看到**你本人可见**的消息（用你自己的 user_access_token），不会读到他人私有消息；
   会话名 best-effort 查询（缺 `im:chat` 权限时退回 chat_id 展示，不阻塞搜索）。
+- **链接口径（诚实声明）**：深链只到**所在会话**（官方 chat applink），不做消息级定位——
+  客户端「复制消息链接」的 `client/message/link/open?token=` 中 token 是不透明加密值，
+  无公开生成 API（larksuite/cli#1031），塞原始 message_id 无法解析；定位具体消息请在会话内按片段/时间查找。
+- **日志脱敏**：SDK client/WSClient 用自定义脱敏 logger（只记错误 name/message），
+  网络错误的原始 AxiosError（config.data 含 client_secret/refresh_token/code）绝不落 stdout/daemon.log。
 
 ## Pi 里怎么管理
 
