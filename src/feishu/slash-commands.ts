@@ -73,6 +73,8 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "pool", zh: "任务池按钮面板（任务 / 版本 / 任务集 / 设置）", en: "Task pool panel: tasks / versions / collections / settings" },
   // 2026-12-10 黄智样要求：草稿直接加入任务集，命令名取最短（/set）
   { command: "set", zh: "把会话草稿加入任务集（弹卡，任务名与集已预填）", en: "Add the draft to a task set (prefilled card)" },
+  // --- 会议机器人（仅私聊、仅发起人；入离会能力灰度中，未开通回指引卡）---
+  { command: "meeting", zh: "会议机器人：/meeting join <会议号>|leave|say <文本>|status|events（仅私聊）", en: "Meeting bot: /meeting join <no>|leave|say <text>|status|events (DM only)" },
 ];
 
 /**

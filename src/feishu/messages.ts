@@ -34,7 +34,9 @@ export type BotCommand =
   /**
    * 阶段固定 @ 人（`/stage-owners`，别名 `/pool-owners`）：绑一次，之后状态流转自动 @。
    */
-  | { name: "stage-owners"; command: StageOwnerCommand };
+  | { name: "stage-owners"; command: StageOwnerCommand }
+  /** 会议机器人（/meeting join/leave/say/status/events，仅私聊、仅发起人 owner） */
+  | { name: "meeting"; args: string };
 
 type PostBody = {
   title?: string;
@@ -218,6 +220,9 @@ export function parseBotCommand(text: string): BotCommand | undefined {
   // 与卡片按钮完全等价；未知子命令回用法说明，不静默吞掉。
   const setupWizardMatch = trimmed.match(/^\/setup\s+([\s\S]+)$/);
   if (setupWizardMatch) return { name: "setup", wizard: parseSetupWizardCommand(setupWizardMatch[1]) };
+  // /meeting：会议机器人（join/leave/say/status/events，仅私聊、仅发起人；门在 meeting-service fail-closed）
+  const meetingMatch = trimmed.match(/^\/meeting(?:\s+([\s\S]+))?$/);
+  if (meetingMatch) return { name: "meeting", args: (meetingMatch[1] || "").trim() };
   // /restart：重启桥接进程（保留会话上下文）。force = 有回复在生成时强行中止后重启。
   if (normalized === "/restart") return { name: "restart" };
   if (normalized === "/restart force") return { name: "restart", force: true };
@@ -266,6 +271,7 @@ export function getCommandList(): string {
     "/setup wizard — 引导式配置向导：开始/恢复，人类步骤给深链+探针，agent 步骤自动跑（仅私聊、仅发起人）",
     "/setup done — 复检当前人类步骤，探针通过才前进；/setup create → /setup confirm-create 走 Path A 建定义",
     "/setup code <approval_code> — Path B：控制台建好定义后交 code；/setup skip-token 跳过可选加固；/setup reset 重置向导",
+    "/meeting — 会议机器人：join <会议号> / leave / say <文本> / status / events（仅私聊、仅发起人；入离会能力灰度中，未开通回指引卡）",
     "/restart — 重启桥接进程，加载最新代码（保留会话上下文；/restart force 强制中止在跑的回复）",
     "/config — 查看/修改运行时配置（群触发、流式等）",
     "/config <key> <value> — 设置白名单配置并立即生效",

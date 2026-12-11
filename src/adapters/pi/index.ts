@@ -45,6 +45,9 @@ import { FeishuSetupWizardService } from "../../feishu/setup-wizard-service.ts";
 import { SetupWizardStore } from "../../feishu/setup-wizard-store.ts";
 import { FeishuScheduler } from "../../feishu/scheduler.ts";
 import { ScheduleStore } from "../../feishu/schedule-store.ts";
+import { FeishuMeetingService } from "../../feishu/meeting-service.ts";
+import { MeetingStore } from "../../feishu/meeting-store.ts";
+import { createSdkMeetingVcApi } from "../../feishu/meeting-api.ts";
 import { LearnApprovalClient } from "../../feishu/learn-approval.ts";
 import { markStageNoticed, planStageNotice } from "../../feishu/stage-notice.ts";
 import { ReplyCard, resolveCardTarget } from "../../feishu/reply-card.ts";
@@ -162,6 +165,15 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     configPath: CONFIG_PI_PATH,
     wizard: setupWizardService,
   });
+  // 会议机器人（/meeting）：入离会/发言/状态/事件。入离会能力灰度中，未开通 vc 权限时
+  // 各命令回「去授权/申请开通」指引卡（fail-closed）；状态落盘 meeting.pi.json，重启可恢复。
+  const meetingVcApi = createSdkMeetingVcApi(() => loadConfig());
+  const meetingService = new FeishuMeetingService({
+    getTransport: () => transport,
+    getConfig: () => loadConfig(),
+    getVcApi: () => (loadConfig()?.appId ? meetingVcApi : undefined),
+    store: new MeetingStore(),
+  });
   const messageHandler = new FeishuMessageHandler(conversations, () => transport, bridgeStore, {
     // /sched：定时任务的建/改/删/跑全在飞书里完成
     schedule: scheduleService,
@@ -169,6 +181,8 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     approvals: approvalService,
     // /setup：配置体检汇总卡（仅私聊；卡片按钮另有服务端私聊门）
     setup: setupService,
+    // /meeting：会议机器人（仅私聊、仅发起人；私聊门+owner 门在 service 里 fail-closed）
+    meeting: meetingService,
     /**
      * 飞书里 `/restart`：换一份新代码继续跑，会话上下文不丢。
      *
