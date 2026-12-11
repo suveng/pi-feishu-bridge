@@ -1,14 +1,16 @@
 /**
  * 卡片回调 webhook 通道的签名校验测试（真 HTTP + 真 SDK，不连飞书）。
  *
- * 校验矩阵（SDK 1.74 按 payload 形态路由 + 本仓补的交叉格式门）：
+ * 校验矩阵（SDK 1.77 按 payload 形态路由 + 本仓补的交叉格式门）：
  *   - verificationToken：旧版平铺回调按 sha1(timestamp+nonce+token+body) 校验（SDK）；
- *     schema2.0 回调 SDK 只在配了 encryptKey 时才验签，所以本仓在包装层补 header.token 比对，
- *     错/缺一律拒；加密回调没 encryptKey 解不开，自然被拒。
+ *     schema2.0 回调 SDK 只在配了 encryptKey 时才验签，所以本仓在包装层补 header.token 比对
+ *     （B4 起用常量时间 timingSafeEqual），错/缺一律拒；加密回调没 encryptKey 解不开，自然被拒。
  *   - encryptKey：schema2.0/加密回调按 sha256(timestamp+nonce+encryptKey+body) 校验（SDK），
  *     加密 payload 走 AES 解密；**已知局限**：旧版平铺格式没有任何已配凭据能验，
  *     只配 encryptKey 时它仍不校验（启动警告 + README 已写明；拒绝会误伤解密后的旧版回调）。
  *   - 两者都没配：保持旧行为（不校验），但 debug 日志必须有 unverified 警告。
+ * B4 起包装层另有重放新鲜度门（见 webhook-replay.test.ts），所以本文件的签名时间戳/
+ * create_time 一律用**当前时间**构造，避免被新鲜度窗误拒。
  * 必红自检：把 card-action-webhook.ts 里的 { verificationToken, encryptKey } 改回 {}，
  * 或删掉包装层的 header.token 比对门，跑本文件必须变红。
  */
@@ -33,10 +35,11 @@ const LEGACY_PAYLOAD = {
   action: { value: { action: "pi_feishu_appr_pass", code: "IC" } },
 };
 
-/** schema 2.0 卡片回调 payload：SDK parse 后字段平铺到 context/operator */
+/** schema 2.0 卡片回调 payload：SDK parse 后字段平铺到 context/operator。
+ *  create_time 官方口径是微秒级字符串；用当前时间构造（B4 新鲜度门默认 5 分钟窗口）。 */
 const SCHEMA2_PAYLOAD = {
   schema: "2.0",
-  header: { event_id: "e1", event_type: "card.action.trigger", create_time: "1", token: "vt" },
+  header: { event_id: "e1", event_type: "card.action.trigger", create_time: String(Date.now() * 1000), token: "vt" },
   event: {
     operator: { open_id: "ou_approver" },
     context: { open_message_id: "om_1", open_chat_id: "oc_1" },
@@ -78,14 +81,14 @@ async function startWebhook(config: Record<string, unknown>) {
 }
 
 function sha1Headers(payload: unknown, token: string, signature?: string) {
-  const timestamp = "1700000000";
+  const timestamp = String(Math.floor(Date.now() / 1000));
   const nonce = "nonce-1";
   const sig = signature ?? createHash("sha1").update(timestamp + nonce + token + JSON.stringify(payload)).digest("hex");
   return { "x-lark-request-timestamp": timestamp, "x-lark-request-nonce": nonce, "x-lark-signature": sig };
 }
 
 function sha256Headers(payload: unknown, encryptKey: string, signature?: string) {
-  const timestamp = "1700000000";
+  const timestamp = String(Math.floor(Date.now() / 1000));
   const nonce = "nonce-2";
   const sig = signature ?? createHash("sha256").update(timestamp + nonce + encryptKey + JSON.stringify(payload)).digest("hex");
   return { "x-lark-request-timestamp": timestamp, "x-lark-request-nonce": nonce, "x-lark-signature": sig };

@@ -97,6 +97,8 @@ export const DEFAULT_CONFIG: Pick<
   | "cardActionWebhookHost"
   | "cardActionWebhookPort"
   | "cardActionWebhookPath"
+  | "cardActionReplayWindowMs"
+  | "cardActionClockSkewMs"
   | "language"
   | "reactEmoji"
   | "autoStart"
@@ -128,6 +130,10 @@ export const DEFAULT_CONFIG: Pick<
   // 默认端口，实际值由 defaultCardActionWebhookPort() 按实例目录派生
   cardActionWebhookPort: 3001,
   cardActionWebhookPath: "/webhook/card",
+  // B4：重放新鲜度窗口 5 分钟 / 时钟偏差容忍 60 秒（与 card-action-webhook.ts 的默认值一致；
+  // 不 import 那边的常量：debug.ts 反向依赖 config.ts，会成环）
+  cardActionReplayWindowMs: 300000,
+  cardActionClockSkewMs: 60000,
   language: "zh",
   reactEmoji: "Get",
   autoStart: true,
@@ -303,6 +309,8 @@ function applyRuntimeDefaults(cfg: FeishuConfig): FeishuConfig {
     sendMaxRetries: cfg.sendMaxRetries ?? DEFAULT_CONFIG.sendMaxRetries,
     wsHandshakeTimeoutMs: cfg.wsHandshakeTimeoutMs ?? DEFAULT_CONFIG.wsHandshakeTimeoutMs,
     wsPingTimeoutSec: cfg.wsPingTimeoutSec ?? DEFAULT_CONFIG.wsPingTimeoutSec,
+    cardActionReplayWindowMs: parsePositiveInt(cfg.cardActionReplayWindowMs, DEFAULT_CONFIG.cardActionReplayWindowMs!),
+    cardActionClockSkewMs: parsePositiveInt(cfg.cardActionClockSkewMs, DEFAULT_CONFIG.cardActionClockSkewMs!),
     streamingReply: cfg.streamingReply ?? DEFAULT_CONFIG.streamingReply,
     messageDelivery: cfg.messageDelivery ?? DEFAULT_CONFIG.messageDelivery,
     streamPrintFrequencyMs: cfg.streamPrintFrequencyMs ?? DEFAULT_CONFIG.streamPrintFrequencyMs,
@@ -341,6 +349,8 @@ export function loadBaseConfig(): FeishuConfig | undefined {
       cardActionWebhookHost: env("CARD_ACTION_WEBHOOK_HOST")?.trim() || DEFAULT_CONFIG.cardActionWebhookHost,
       cardActionWebhookPort: parsePort(env("CARD_ACTION_WEBHOOK_PORT")) ?? defaultCardActionWebhookPort(),
       cardActionWebhookPath: normalizeWebhookPath(env("CARD_ACTION_WEBHOOK_PATH")) || DEFAULT_CONFIG.cardActionWebhookPath,
+      cardActionReplayWindowMs: parsePositiveInt(env("CARD_ACTION_REPLAY_WINDOW_MS"), DEFAULT_CONFIG.cardActionReplayWindowMs!),
+      cardActionClockSkewMs: parsePositiveInt(env("CARD_ACTION_CLOCK_SKEW_MS"), DEFAULT_CONFIG.cardActionClockSkewMs!),
       verificationToken: env("VERIFICATION_TOKEN")?.trim() || undefined,
       encryptKey: env("ENCRYPT_KEY")?.trim() || undefined,
       language: (env("LANGUAGE") as "zh" | "en") || DEFAULT_CONFIG.language,
@@ -391,6 +401,8 @@ export function loadBaseConfig(): FeishuConfig | undefined {
     cardActionWebhookHost: cfg.cardActionWebhookHost || DEFAULT_CONFIG.cardActionWebhookHost,
     cardActionWebhookPort: typeof cfg.cardActionWebhookPort === "number" ? cfg.cardActionWebhookPort : defaultCardActionWebhookPort(),
     cardActionWebhookPath: normalizeWebhookPath(cfg.cardActionWebhookPath) || DEFAULT_CONFIG.cardActionWebhookPath,
+    cardActionReplayWindowMs: parsePositiveInt(cfg.cardActionReplayWindowMs, DEFAULT_CONFIG.cardActionReplayWindowMs!),
+    cardActionClockSkewMs: parsePositiveInt(cfg.cardActionClockSkewMs, DEFAULT_CONFIG.cardActionClockSkewMs!),
     verificationToken: typeof cfg.verificationToken === "string" ? cfg.verificationToken.trim() || undefined : undefined,
     encryptKey: typeof cfg.encryptKey === "string" ? cfg.encryptKey.trim() || undefined : undefined,
     language: cfg.language || DEFAULT_CONFIG.language,

@@ -55,6 +55,51 @@ test("环境变量 FEISHU_VERIFICATION_TOKEN / FEISHU_ENCRYPT_KEY 走 env 分支
   }
 });
 
+// B4：重放新鲜度窗口/时钟偏差也是显式白名单字段，两条配置通路都要能读
+test("B4 config.pi.json 的 cardActionReplayWindowMs/cardActionClockSkewMs 会被读取；非法值回默认", () => {
+  try {
+    const cfg = withConfig({ cardActionReplayWindowMs: 60000, cardActionClockSkewMs: 5000 });
+    assert.equal(cfg?.cardActionReplayWindowMs, 60000);
+    assert.equal(cfg?.cardActionClockSkewMs, 5000);
+    const dflt = withConfig({});
+    assert.equal(dflt?.cardActionReplayWindowMs, 300000, "默认 5 分钟窗口");
+    assert.equal(dflt?.cardActionClockSkewMs, 60000, "默认 60s 时钟偏差");
+    const bad = withConfig({ cardActionReplayWindowMs: -1, cardActionClockSkewMs: "abc" });
+    assert.equal(bad?.cardActionReplayWindowMs, 300000, "非法值回默认");
+    assert.equal(bad?.cardActionClockSkewMs, 60000);
+  } finally {
+    setRuntimeSource(PI_SOURCE);
+  }
+});
+
+test("B4 环境变量 FEISHU_CARD_ACTION_REPLAY_WINDOW_MS / FEISHU_CARD_ACTION_CLOCK_SKEW_MS 走 env 分支", () => {
+  const saved = {
+    win: process.env.FEISHU_CARD_ACTION_REPLAY_WINDOW_MS,
+    skew: process.env.FEISHU_CARD_ACTION_CLOCK_SKEW_MS,
+    id: process.env.FEISHU_APP_ID,
+    sec: process.env.FEISHU_APP_SECRET,
+  };
+  try {
+    process.env.FEISHU_APP_ID = "cli_env";
+    process.env.FEISHU_APP_SECRET = "s";
+    process.env.FEISHU_CARD_ACTION_REPLAY_WINDOW_MS = "120000";
+    process.env.FEISHU_CARD_ACTION_CLOCK_SKEW_MS = "15000";
+    const cfg = loadBaseConfig();
+    assert.equal(cfg?.cardActionReplayWindowMs, 120000);
+    assert.equal(cfg?.cardActionClockSkewMs, 15000);
+  } finally {
+    for (const [key, value] of Object.entries({
+      FEISHU_CARD_ACTION_REPLAY_WINDOW_MS: saved.win,
+      FEISHU_CARD_ACTION_CLOCK_SKEW_MS: saved.skew,
+      FEISHU_APP_ID: saved.id,
+      FEISHU_APP_SECRET: saved.sec,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 // 2026-12-11 踩过的坑：loadBaseConfig 是**显式字段白名单**，新字段不在那里搬一次，
 // config.pi.json 里写了也会被静默丢弃（审查汇总会以为「没配 webhook」而只回到会话）。
 test("TC-F-RELEASE-002-45 config.pi.json 的 devNotifyWebhook 会被读取并去空白", () => {
