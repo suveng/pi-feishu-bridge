@@ -304,6 +304,40 @@ open.feishu.cn 官方文档 + `@larksuiteoapi/node-sdk` typed `vc.bot.*` + 一�
 **不建在不可用能力上**：事件订阅（`vc.bot.*_v1` 已暂缓对三方增量开放）与 realtime WS（文档未公开）
 均不使用，MVP 走「主动入会 + 接口轮询」。申请开通指引与判定表见 `docs/meeting-bot-phase0.md`。
 
+### 消息搜索（/search）
+
+私聊发 `/search <关键词>`，以**你本人的用户身份**（`user_access_token`）搜索你可见的消息
+（`src/feishu/search-*.ts`，SDK `im.message.search`）。结果卡含命中片段、会话名、时间与
+「打开所在会话」深链（官方「打开聊天页面」applink），可点「下一页」翻页。
+命令与按钮**仅本人在私聊可用**（owner + 私聊门全 fail-closed，口径同 /setup 向导；
+翻页门用**点击发生地**会话复核，结果卡转发到群后点翻页会被拒绝）。
+
+**首次使用需一次 OAuth 授权**（无有效令牌时自动发授权卡）：
+
+1. **配置重定向 URL（必须人类点）**：开发者后台 **安全设置**（深链 `/app/{appId}/safe`）> **重定向 URL**，
+   添加授权卡里给出的本机回调地址 `http://localhost:<port>/oauth/callback`（精确一致、含端口；
+   端口按实例目录稳定派生，只需配一次）。飞书只放行白名单内的 redirect_uri，官方示例即用 localhost。
+2. **开通权限并发布**：权限管理开通 `search:message`（搜消息）与 `offline_access`（离线刷新），提交发布生效。
+3. **授权**：点「去授权」，在飞书授权页同意后自动跳回本机回调，桥接用 SDK 换 token 并按 owner 落盘。
+
+令牌生命周期与安全：
+
+- **scope**：`search:message` + `offline_access`；授权页 `accounts.feishu.cn/open-apis/authen/v1/authorize`，
+  换 token / 刷新走 SDK `client.accessToken`（令牌端点 `accounts.feishu.cn/oauth/v3/token`）。
+- **自动刷新**：`user_access_token` 约 2 小时有效（以接口返回 `expires_in` 为准），到期前 3 分钟自动用
+  `refresh_token` 刷新（约 7 天有效，单次使用，刷新后立即落新值）；刷新失败 → 删令牌 → 重新授权卡。
+- **state 防 CSRF**：授权请求的 state 随机生成、绑定 owner+chat、**单次消费 + 10 分钟有效期**；
+  回调对未知/过期/已用过的 state 一律拒绝，绝不换 token。回调服务器**只绑 127.0.0.1**（owner 浏览器同机）。
+- **令牌保管**：`access_token`/`refresh_token` 落盘 `search.pi.json`（chmod 0600），按 owner 隔离、绝不跨用户共享；
+  **卡片与日志绝不出现令牌/code/state 的值**。
+- **隐私**：搜索只能看到**你本人可见**的消息（用你自己的 user_access_token），不会读到他人私有消息；
+  会话名 best-effort 查询（缺 `im:chat` 权限时退回 chat_id 展示，不阻塞搜索）。
+- **链接口径（诚实声明）**：深链只到**所在会话**（官方 chat applink），不做消息级定位——
+  客户端「复制消息链接」的 `client/message/link/open?token=` 中 token 是不透明加密值，
+  无公开生成 API（larksuite/cli#1031），塞原始 message_id 无法解析；定位具体消息请在会话内按片段/时间查找。
+- **日志脱敏**：SDK client/WSClient 用自定义脱敏 logger（只记错误 name/message），
+  网络错误的原始 AxiosError（config.data 含 client_secret/refresh_token/code）绝不落 stdout/daemon.log。
+
 ## Pi 里怎么管理
 
 | 命令                  | 作用                  |
@@ -417,6 +451,7 @@ cd ~/work/b && pi     # 工作区 B：直接用（各自机器人凭证写在各
 | `<工作区>/.pi/feishu/state.json`  | 飞书会话和 Pi 会话的映射    |
 | `<工作区>/.pi/feishu/schedules.pi.json` | 定时任务定义与上次执行结果 |
 | `<工作区>/.pi/feishu/meeting.pi.json` | 会议机器人状态（当前会议 / owner，重启可恢复） |
+| `<工作区>/.pi/feishu/search.pi.json` | /search 的用户令牌（0600）、OAuth 授权请求与搜索分页会话 |
 | `<工作区>/.pi/feishu/bridge.json` | 从飞书发起的 Pi 任务路由信息  |
 | `<工作区>/.pi/feishu/debug.log`   | 调试日志              |
 | `<工作区>/.pi/feishu/daemon.log`  | daemon 标准输出日志        |

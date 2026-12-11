@@ -23,6 +23,8 @@ import { isApprovalActionValue } from "./approval-cards.ts";
 import type { FeishuApprovalService } from "./approval-service.ts";
 import { isSetupActionValue } from "./setup-cards.ts";
 import type { FeishuSetupService } from "./setup-service.ts";
+import { isSearchActionValue } from "./search-cards.ts";
+import type { FeishuSearchService } from "./search-service.ts";
 import { buildDraftIntakeCard, parseDraftIntakeValue } from "./pool-cards.ts";
 import { renderPoolPanel } from "./pool-panel-actions.ts";
 import { handlePoolCardCallback } from "./pool-panel-callbacks.ts";
@@ -79,6 +81,8 @@ export function createCardActionHandler(
   approval?: FeishuApprovalService,
   /** 配置体检（重新检查/一键注册指令）；不传则体检按钮无响应（单测/降级） */
   setup?: FeishuSetupService,
+  /** 消息搜索（翻页/重新授权）；owner+私聊门在 service 里 fail-closed；不传则搜索按钮无响应 */
+  search?: FeishuSearchService,
 ) {
   return async (action: FeishuCardAction) => {
     const transport = getTransport();
@@ -93,6 +97,12 @@ export function createCardActionHandler(
     if (isSetupActionValue(action.value)) {
       if (!setup) return;
       return setup.handleAction(action);
+    }
+
+    // 搜索卡按钮（翻页/重新授权）：owner 门 + 私聊门（fail-closed）在 service 里校验
+    if (isSearchActionValue(action.value)) {
+      if (!search) return;
+      return search.handleAction(action);
     }
 
     // 「发版并关闭任务集」确认卡：确认/取消都交给 prod-release-card.ts（本文件加功能前必须拆，见下方说明）

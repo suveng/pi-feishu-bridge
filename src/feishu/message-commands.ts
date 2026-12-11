@@ -23,6 +23,7 @@ import type { FeishuScheduleService } from "./schedule-service.ts";
 import type { FeishuApprovalService } from "./approval-service.ts";
 import type { FeishuSetupService } from "./setup-service.ts";
 import type { FeishuMeetingService } from "./meeting-service.ts";
+import type { FeishuSearchService } from "./search-service.ts";
 import type { FeishuTransport } from "./transport.ts";
 import type { FeishuMessage } from "./types.ts";
 
@@ -43,6 +44,8 @@ export type FeishuMessageHandlerHooks = {
   setup?: FeishuSetupService;
   /** 会议机器人服务：/meeting 命令入离会/发言/状态/事件（仅私聊、仅发起人，fail-closed） */
   meeting?: FeishuMeetingService;
+  /** 消息搜索服务：/search 以本人用户身份搜可见消息（仅私聊、仅本人，首次需 OAuth 授权） */
+  search?: FeishuSearchService;
 };
 
 /** 命令处理需要的能力（都是 message-handler 已有的字段，只做透传） */
@@ -312,6 +315,23 @@ export async function handleFeishuCommand(
       return true;
     }
     await transport.replyCard(msg.messageId, await approvals.pendingListCard(msg.senderOpenId));
+    return true;
+  }
+
+  if (command.name === "search") {
+    const search = hooks.search;
+    if (!search) {
+      await transport.replyText(msg.messageId, "消息搜索未启用（当前运行方式没有挂载搜索服务）。");
+      return true;
+    }
+    // 搜索结果是个人数据：群聊里发会暴露给全群，只在私聊可用（service 层另有 fail-closed 复核）
+    if (msg.chatType !== "p2p") {
+      await transport.replyText(msg.messageId, "/search 仅支持在与机器人的私聊中使用（搜索结果是个人数据）。");
+      return true;
+    }
+    const result = await search.handleCommand(msg, { query: command.query });
+    if (typeof result === "string") await transport.replyText(msg.messageId, result);
+    else await transport.replyCard(msg.messageId, result);
     return true;
   }
 
