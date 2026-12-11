@@ -51,6 +51,7 @@ import type { ReviewNotify } from "./release-review-runner.ts";
 import { formatReviewSuiteReply, runVersionReview, type ScheduledRouteBinder } from "./release-review-runner.ts";
 import { canCompleteVersion, completionBlockers } from "./release-tasks.ts";
 import { parseStopTaskActionValue } from "./reply-card.ts";
+import { handleProdReleaseCardAction, isProdReleaseActionValue } from "./prod-release-card.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { ConversationRuntime } from "./runtime.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
@@ -92,6 +93,11 @@ export function createCardActionHandler(
     if (isSetupActionValue(action.value)) {
       if (!setup) return;
       return setup.handleAction(action);
+    }
+
+    // 「发版并关闭任务集」确认卡：确认/取消都交给 prod-release-card.ts（本文件加功能前必须拆，见下方说明）
+    if (isProdReleaseActionValue(action.value) && transport) {
+      return handleProdReleaseCardAction({ action, transport });
     }
 
     // 定时任务卡片：暂停/恢复、立即执行、改通知、删除、新建表单，统一交给 FeishuScheduleService

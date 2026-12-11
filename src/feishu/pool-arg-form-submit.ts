@@ -21,6 +21,8 @@ import {
   applyCollectionRename,
 } from "./collection-provision.ts";
 import { completeCollectionWithNotice, completeVersionWithNotice } from "./release-complete.ts";
+import { buildProdReleaseCard } from "./prod-release-card.ts";
+import { buildProdReleasePlan } from "./prod-release-plan.ts";
 import { undoTaskWithNotice } from "./undo-notice.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { FeishuTransport } from "./transport.ts";
@@ -94,6 +96,19 @@ export async function submitArgForm(input: {
   // 发版关闭要校验集内全部已发生产并播报到运营群：与文本命令走同一条异步路径。
   // 2026-12-09 起关闭对象是任务集（不再是「版本」这个独立对象）：
   // `version-close` 只为旧文本命令兼容保留，面板与表单只会提交 `version-complete`。
+  if (parsed.kind === "version-complete" && !parsed.force) {
+    // 2026-12-11 黄智样拍板：面板上的「发版并关闭任务集」= **真发生产，成功后关集**。
+    // 点按钮只出确认卡（集内需求 / 归属端 / 发版顺序 / HEAD / 迁移 / 预估），再点「确认」才动手。
+    // `--force` 的强制关闭仍走原路径（只归档、不发代码），因为那是「空集想关掉」的手工口子。
+    const plan = buildProdReleasePlan({ cwd: formCwd, collection: parsed.version });
+    debugLog("feishu.prod_release.plan_checked", {
+      collection: parsed.version,
+      ok: plan.ok,
+      reasons: plan.reasons,
+      targets: plan.targets.map((target) => target.key),
+    });
+    return buildProdReleaseCard({ plan, cwd: formCwd });
+  }
   if (parsed.kind === "version-close" || parsed.kind === "version-complete") {
     const collection = parsed.version;
     const runClose = () =>
