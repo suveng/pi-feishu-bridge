@@ -1,6 +1,7 @@
 import { extractTextFromInteractiveCard } from "./interactive-card.ts";
 import { parseRequirementListCommand, type RequirementListCommand } from "./requirement-list.ts";
 import { parsePoolCommand, type PoolCommand } from "./requirement-pool.ts";
+import { parseSetupWizardCommand, type SetupWizardCommand } from "./setup-wizard.ts";
 import { parseStageOwnerCommand, type StageOwnerCommand } from "./stage-owners.ts";
 import type { FeishuAttachment, FeishuMessage, ParsedMessageInput } from "./types.ts";
 
@@ -16,7 +17,7 @@ export type BotCommand =
   | { name: "delivery" }
   | { name: "sched"; args: string }
   | { name: "approvals" }
-  | { name: "setup" }
+  | { name: "setup"; wizard?: SetupWizardCommand }
   | { name: "config"; key?: string; value?: string; clearTarget?: string }
   | { name: "restart"; force?: boolean }
   /**
@@ -213,6 +214,10 @@ export function parseBotCommand(text: string): BotCommand | undefined {
   if (normalized === "/approvals") return { name: "approvals" };
   // /setup：新工作区配置体检（配置/权限/审批/指令注册/连接健康，仅私聊）
   if (normalized === "/setup") return { name: "setup" };
+  // /setup <子命令>：引导向导（wizard/done/code/create/confirm-create/skip-token/token/reset），
+  // 与卡片按钮完全等价；未知子命令回用法说明，不静默吞掉。
+  const setupWizardMatch = trimmed.match(/^\/setup\s+([\s\S]+)$/);
+  if (setupWizardMatch) return { name: "setup", wizard: parseSetupWizardCommand(setupWizardMatch[1]) };
   // /restart：重启桥接进程（保留会话上下文）。force = 有回复在生成时强行中止后重启。
   if (normalized === "/restart") return { name: "restart" };
   if (normalized === "/restart force") return { name: "restart", force: true };
@@ -258,6 +263,9 @@ export function getCommandList(): string {
     "/sched — 定时任务：到点让 Pi 跑一轮并把结果发回会话（面板 / 新建 / 一句话建任务）",
     "/approvals — 待我审批的单子（卡片里直接同意/拒绝）",
     "/setup — 工作区配置体检：配置/权限/审批定义/指令注册/连接健康，一张卡给修复指引（仅私聊）",
+    "/setup wizard — 引导式配置向导：开始/恢复，人类步骤给深链+探针，agent 步骤自动跑（仅私聊、仅发起人）",
+    "/setup done — 复检当前人类步骤，探针通过才前进；/setup create → /setup confirm-create 走 Path A 建定义",
+    "/setup code <approval_code> — Path B：控制台建好定义后交 code；/setup skip-token 跳过可选加固；/setup reset 重置向导",
     "/restart — 重启桥接进程，加载最新代码（保留会话上下文；/restart force 强制中止在跑的回复）",
     "/config — 查看/修改运行时配置（群触发、流式等）",
     "/config <key> <value> — 设置白名单配置并立即生效",

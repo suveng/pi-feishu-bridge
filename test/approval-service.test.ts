@@ -209,7 +209,7 @@ test("缺权限（99991672）：返回授权卡，点名 scope、带去授权链
   const result: any = await f.action({ action: "pi_feishu_appr_pass", code: "IC" }, "ou_approver");
   const text = cardTexts(result);
   assert.ok(text.includes("approval:task"));
-  assert.ok(JSON.stringify(result).includes("https://open.feishu.cn/app/cli_x/permission"));
+  assert.ok(JSON.stringify(result).includes("https://open.feishu.cn/app/cli_x/auth"));
   assert.ok(JSON.stringify(result).includes('"pi_feishu_appr_pass"'), "重试按钮必须还原原动作");
 });
 

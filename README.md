@@ -88,6 +88,12 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 | `/sched 每天 9:00 \| 生成昨日日报` | 一句话建任务（`\|` 前是时间，后面是任务内容） |
 | `/approvals` | 待我审批的单子（仅私聊；卡片里直接同意/拒绝） |
 | `/setup` | 工作区配置体检：配置/权限/审批定义/指令注册/连接健康，一张卡给修复指引（仅私聊） |
+| `/setup wizard` | 引导式配置向导：开始/恢复，人类步骤给深链+探针，agent 步骤自动跑（仅私聊、仅发起人） |
+| `/setup done` | 复检当前人类步骤，探针通过才前进（等价卡上「我弄好了」） |
+| `/setup create` → `/setup confirm-create` | Path A：Agent 建审批定义，先出示风险确认（API 建的定义删不掉），显式确认后才创建 |
+| `/setup code <approval_code>` | Path B：控制台建好定义后把 code 交给 Agent |
+| `/setup token <vt> [ek]` / `/setup skip-token` | 可选加固：写 token/encryptKey（需重启）或跳过（推荐） |
+| `/setup reset` | 清空向导状态，重新开始 |
 
 ### 定时任务
 
@@ -227,6 +233,34 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
   `GET /bot/v3/info` 无需额外权限。被体检点名的权限（如
   `application:app_slash_command:write`、`im:message.group_msg`、审批组合）在开发者后台
   开通后需**发布应用版本**才生效，再点卡上「重新检查」。
+
+### 引导式配置向导（/setup wizard）
+
+体检告诉你「缺什么」，向导带你「一步步补齐」（`src/feishu/setup-wizard*.ts`，
+依据 `.pi/feishu/approval-setup-report.md` 调研：官方文档 + 控制台 bundle 实测）。
+私聊发 `/setup wizard` 开始，状态落盘（`setup-wizard.pi.json`），daemon 重启后原地恢复。
+**卡片按钮与命令完全等价**（支持 agent 引导，也支持纯命令配置）：
+
+| 阶段 | 谁做 | 内容 / 完成探针 |
+| --- | --- | --- |
+| 0 前置 | agent | 配置/连接检查，记录 owner open_id |
+| 1 开权限 | **人类点** | 预填深链 `/auth?q=approval%3Aapproval&type=scope&token_type=tenant`（及 im:chat）；探针：`GET /application/v6/scopes` 授予状态 |
+| 2 发版 | **人类点** | `/version` 页创建版本并提交发布；探针：只读审批接口区分 99991672（未生效）与「实例不存在」（已生效） |
+| 3 建定义 | 分支 | **Path A**：`/setup create` 先出风险确认卡（官方告诫：API 建的定义**无法停用/删除**），`/setup confirm-create` 显式确认后才 POST（textarea 控件 + 审批人=owner + `revert_option=1` + `can_update_*=true`）；**Path B**：控制台建好后 `/setup code <code>`，定义探针（textarea 控件）通过才接受 |
+| 4 写配置 | agent | 合并写 `learnApproval.approvalCode`（保留其余键，**无需重启**） |
+| 5 订阅+复检 | agent | `approvals/:code/subscribe`（幂等）+ 完整 /setup 体检，failCount=0 才前进 |
+| 6 可选加固 | 人类（默认跳过） | `event?tab=safe` 页取 token；`/setup token` 写入后**需 /restart 重启**（webhook 用启动快照）；核心流程走 WS 不需要，`/setup skip-token` 跳过 |
+
+安全与诚实口径：
+
+- **owner 门 + 私聊门，全 fail-closed**：向导属于启动它的那个私聊用户；命令复核发送者，
+  按钮在服务端复核 `chat_mode`（拿不到/失败/业务码非 0 一律拒绝）；非 owner 或转发到群
+  的卡片点击绝不触发配置写入/定义创建。Path A 确认是两段显式动作，绝不隐式创建。
+- **不承诺全自动**：扫码 registerApp 建的应用被官方归为「机器人助手等其他渠道」，
+  开权限/发版/设 token 都没有 API 可代办，必须人类在控制台点；向导给精确深链 + 只读探针。
+- **撤销开关无法只读探测**：`revert_option=1` ↔「允许撤销审批中的申请」是推断映射；
+  创建后撤回仍被拒时，按提示去审批后台「更多设置」勾选兑底。
+- 控制台权限页当前路由是 `/auth`（bundle 实测，旧 `/permission` 已废弃，体检/授权卡已同步修正）。
 
 ## Pi 里怎么管理
 

@@ -41,6 +41,8 @@ import { createCardActionHandler } from "../../feishu/card-actions.ts";
 import { FeishuScheduleService } from "../../feishu/schedule-service.ts";
 import { FeishuApprovalService } from "../../feishu/approval-service.ts";
 import { FeishuSetupService } from "../../feishu/setup-service.ts";
+import { FeishuSetupWizardService } from "../../feishu/setup-wizard-service.ts";
+import { SetupWizardStore } from "../../feishu/setup-wizard-store.ts";
 import { FeishuScheduler } from "../../feishu/scheduler.ts";
 import { ScheduleStore } from "../../feishu/schedule-store.ts";
 import { LearnApprovalClient } from "../../feishu/learn-approval.ts";
@@ -147,10 +149,18 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     configPath: CONFIG_PI_PATH,
   });
   // 配置体检（/setup）：新工作区的配置/权限/审批/指令注册/连接健康诊断 + 引导卡片
+  // 引导向导（/setup wizard 等子命令）：阶段状态机落盘，重启可恢复；owner+私聊门 fail-closed
+  const setupWizardService = new FeishuSetupWizardService({
+    getTransport: () => transport,
+    getConfig: () => loadConfig(),
+    configPath: CONFIG_PI_PATH,
+    store: new SetupWizardStore(),
+  });
   const setupService = new FeishuSetupService({
     getTransport: () => transport,
     getConfig: () => loadConfig(),
     configPath: CONFIG_PI_PATH,
+    wizard: setupWizardService,
   });
   const messageHandler = new FeishuMessageHandler(conversations, () => transport, bridgeStore, {
     // /sched：定时任务的建/改/删/跑全在飞书里完成

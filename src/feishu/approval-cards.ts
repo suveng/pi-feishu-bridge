@@ -176,8 +176,9 @@ export function buildApprovalScopeCard(opts: ApprovalScopeCardOptions) {
   const scopeText = opts.scopes.length
     ? opts.scopes.map((s) => `\`${s}\``).join("、")
     : "审批相关权限（见下方原始错误）";
+  // 当前控制台权限页路由是 /auth（bundle 实测，旧 /permission 已废弃，调研报告 §5.3）
   const consoleUrl = opts.appId
-    ? `https://open.feishu.cn/app/${opts.appId}/permission`
+    ? `https://open.feishu.cn/app/${opts.appId}/auth`
     : "https://open.feishu.cn/app";
   const actions: any[] = [linkButton("去授权", consoleUrl)];
   if (opts.retry) actions.push(button("已授权，重试", opts.retry));

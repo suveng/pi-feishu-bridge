@@ -516,7 +516,10 @@ export class FeishuMessageHandler {
         await transport.replyText(msg.messageId, "/setup 仅支持在与机器人的私聊中使用（体检报告含配置与权限细节）。");
         return true;
       }
-      await transport.replyCard(msg.messageId, await setup.handleCommand());
+      // 裸 /setup = 体检卡；/setup <子命令> = 引导向导（owner 门在向导服务里，fail-closed）
+      const result = await setup.handleCommand(msg, command.wizard);
+      if (typeof result === "string") await transport.replyText(msg.messageId, result);
+      else await transport.replyCard(msg.messageId, result);
       return true;
     }
 

@@ -127,7 +127,7 @@ test("授权卡：点名 scope + 去授权链接（带 appId 的权限页）+ �
   assert.ok(all.includes("发布应用版本"));
   const bs = buttons(card);
   const link = bs.find((b) => typeof b.url === "string");
-  assert.equal(link?.url, "https://open.feishu.cn/app/cli_abc/permission");
+  assert.equal(link?.url, "https://open.feishu.cn/app/cli_abc/auth");
   const retryBtn = bs.find((b) => b.value !== undefined);
   assert.deepEqual(retryBtn?.value, retry);
   // 无 appId 时退回开发者后台首页，仍然可点

@@ -62,9 +62,9 @@ export type SetupDoctorDeps = {
   wsRunning?: boolean;
 };
 
-/** 开发者后台权限页（与 approval-cards 的去授权链接同一 URL 形状） */
+/** 开发者后台权限页：当前控制台路由是 /auth（bundle 实测，旧路由 /permission 已废弃，调研报告 §5.3） */
 export function permissionConsoleUrl(appId?: string): string {
-  return appId ? `https://open.feishu.cn/app/${appId}/permission` : "https://open.feishu.cn/app";
+  return appId ? `https://open.feishu.cn/app/${appId}/auth` : "https://open.feishu.cn/app";
 }
 
 const SLASH_API = "/open-apis/application/v7/app_slash_commands";
