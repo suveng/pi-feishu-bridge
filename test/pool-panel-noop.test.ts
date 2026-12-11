@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chdir } from "node:process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handlePoolCardCallback, poolPushSubmission } from "../src/feishu/pool-panel-callbacks.ts";
@@ -179,6 +179,50 @@ test("TC-POOL-179 面板新建任务不选集：只建任务，不建群", async
     chdir(prev);
   }
 });
+
+test("TC-BRIDGE-CMDCARD-09 「← 返回任务池」按卡片自带 cwd 回面板，不看 daemon 的 process.cwd()", async () => {
+  // 2026-12-11：二级卡（版本清单 / 发版审查 / 发版确认）的返回按钮都带 cwd；
+  // 若实现回落到 process.cwd()，卡片换了工作区就会回到错的面板
+  const rootA = tempRoot();
+  const baseB = mkdtempSync(join(tmpdir(), "pi-pool-back-"));
+  roots.push(baseB);
+  const rootB = join(baseB, "ws");
+  for (const stage of ["规划中", "分析中", "开发中", "测试中", "待发布", "已发生产", "回收站"]) {
+    mkdirSync(join(rootB, "知识库", "需求池", stage), { recursive: true });
+  }
+  seedPlanningNeed(rootA, "R-APWRONG", "错工作区的需求");
+  seedPlanningNeed(rootB, "R-BPBACK", "正确工作区的需求");
+  const prev = process.cwd();
+  chdir(rootA);
+  try {
+    const card = (await handlePoolCardCallback({
+      action: {
+        messageId: "om_x",
+        chatId: "oc_x",
+        operatorOpenId: "ou_x",
+        value: { op: "back-to-pool", cwd: rootB },
+      } as any,
+      transport: { sendText: async () => undefined } as any,
+    })) as any;
+    assert.ok(card, "返回任务池必须刷出面板卡");
+    const text = JSON.stringify(card.body);
+    assert.ok(text.includes("R-BPBACK"), "面板必须渲染卡片 cwd 那个工作区");
+    assert.ok(!text.includes("R-APWRONG"), "不能回落到 daemon 的 process.cwd()（回潮即红）");
+  } finally {
+    chdir(prev);
+  }
+});
+
+/** 往规划中塞一条任务，用来区分「面板读的是哪个工作区」 */
+function seedPlanningNeed(root: string, id: string, name: string): void {
+  const dir = join(root, "知识库", "需求池", "规划中", id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "manifest.json"),
+    JSON.stringify({ id, name, pool: "临时池", created_at: "2026-12-11T00:00:00.000Z" }),
+    "utf8",
+  );
+}
 
 test.after(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });

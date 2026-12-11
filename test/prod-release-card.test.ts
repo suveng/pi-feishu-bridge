@@ -90,7 +90,10 @@ test("可发时：确认卡摊开成员/顺序/迁移/预估，且确认与取�
 
   const buttons = collectButtons(card);
   const labels = buttons.map((b) => b.text?.content);
-  assert.deepEqual(labels, ["确认发生产并关集", "取消"]);
+  // 2026-12-11 黄智样反馈：二级卡把面板整张换掉，必须留「← 返回任务池」，否则点进去回不去
+  assert.deepEqual(labels, ["确认发生产并关集", "取消", "← 返回任务池"]);
+  const back = buttons[2].behaviors?.[0]?.value;
+  assert.deepEqual(back, { op: "back-to-pool", cwd: "/w" }, "返回按钮必须带 cwd，回调里的 process.cwd() 不可信");
   assert.equal(buttons[0].behaviors?.[0]?.value?.op, PROD_RELEASE_GO_OP);
   assert.equal(buttons[1].behaviors?.[0]?.value?.op, PROD_RELEASE_CANCEL_OP);
   // value 必须带集名与 cwd：回调发生在 daemon 里，process.cwd() 不可信
@@ -105,7 +108,7 @@ test("不可发时：只列原因 + 重新检查，绝不出现「确认发生�
   const text = cardText(card);
   assert.ok(text.includes("工作区有未提交改动"), text);
   const labels = collectButtons(card).map((b) => b.text?.content);
-  assert.deepEqual(labels, ["重新检查"]);
+  assert.deepEqual(labels, ["重新检查", "← 返回任务池"]);
   assert.ok(!labels.includes("确认发生产并关集"));
 });
 
@@ -130,4 +133,8 @@ test("点取消：只回执一句，不发版不关集", async () => {
   });
   assert.ok(card, "取消也要换掉确认卡，避免重复点击");
   assert.ok(texts[0].includes("没有发版"), texts.join("\n"));
+  // 结果卡同样是把面板换掉的整卡，必须留回面板的入口
+  const back = collectButtons(card).find((b) => b.text?.content === "← 返回任务池");
+  assert.ok(back, "取消后的结果卡必须有「← 返回任务池」");
+  assert.deepEqual(back!.behaviors?.[0]?.value, { op: "back-to-pool", cwd: "/w" });
 });

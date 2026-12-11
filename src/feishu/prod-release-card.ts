@@ -11,7 +11,7 @@
  * - 计划不通过时**不渲染确认按钮**，只列原因 —— 允许点「重新检查」修正后重试。
  */
 import { debugLog } from "./debug.ts";
-import { buttonRow, panelButton } from "./pool-panel-ui.ts";
+import { backToPoolRow, buttonRow, panelButton } from "./pool-panel-ui.ts";
 import { buildProdReleasePlan, type ProdReleasePlan } from "./prod-release-plan.ts";
 import { runProdRelease } from "./prod-release-run.ts";
 import type { FeishuTransport } from "./transport.ts";
@@ -59,6 +59,8 @@ export function buildProdReleaseCard(input: { plan: ProdReleasePlan; cwd: string
     elements.push(
       buttonRow([panelButton("重新检查", { op: PROD_RELEASE_GO_OP, collection: plan.collection, cwd }, "primary")]),
     );
+    // 这张卡是把面板整张换过来的，必须留回面板的路（2026-12-11 黄智样反馈）
+    elements.push(backToPoolRow(cwd));
     return {
       schema: "2.0",
       config: { wide_screen_mode: true, update_multi: true },
@@ -106,6 +108,8 @@ export function buildProdReleaseCard(input: { plan: ProdReleasePlan; cwd: string
       panelButton("取消", { op: PROD_RELEASE_CANCEL_OP, collection: plan.collection, cwd }),
     ]),
   );
+  // 确认卡 / 取消后的结果卡都是把面板换掉的整卡，底部统一留「← 返回任务池」
+  elements.push(backToPoolRow(cwd));
   return {
     schema: "2.0",
     config: { wide_screen_mode: true, update_multi: true },
@@ -114,13 +118,18 @@ export function buildProdReleaseCard(input: { plan: ProdReleasePlan; cwd: string
   };
 }
 
-/** 已取消 / 运行中的轻量结果卡（替换掉确认卡，避免用户再点一次） */
-function buildResultCard(title: string, content: string, template: "grey" | "blue"): Record<string, unknown> {
+/** 已取消 / 运行中的轻量结果卡（替换掉确认卡，避免用户再点一次）；带 cwd 才有回面板的按钮 */
+function buildResultCard(
+  title: string,
+  content: string,
+  template: "grey" | "blue",
+  cwd: string,
+): Record<string, unknown> {
   return {
     schema: "2.0",
     config: { wide_screen_mode: true },
     header: { template, title: plain(title) },
-    body: { elements: [{ tag: "markdown", content }] },
+    body: { elements: [{ tag: "markdown", content }, backToPoolRow(cwd)] },
   };
 }
 
@@ -140,7 +149,7 @@ export async function handleProdReleaseCardAction(input: {
   if (value.op === PROD_RELEASE_CANCEL_OP) {
     await transport.sendText(chatId, `已取消：任务集「${value.collection}」没有发版，也没有关闭。`);
     debugLog("feishu.prod_release.cancelled", { collection: value.collection });
-    return buildResultCard("已取消", `任务集「${value.collection}」没有发版，也没有关闭。`, "grey");
+    return buildResultCard("已取消", `任务集「${value.collection}」没有发版，也没有关闭。`, "grey", value.cwd);
   }
 
   // 确认后重算：卡可能挂了几分钟，集内容 / 分支 / 工作区状态都会变
@@ -173,5 +182,5 @@ export async function handleProdReleaseCardAction(input: {
     "每端完成都会在会话里报一次；全部成功后才归档并关闭任务集。",
     "中途失败会立刻停下并保留任务集，修好后重新点面板上的「发版并关闭任务集」即可（已发的端可原地重跑）。",
   ].join("\n");
-  return buildResultCard(`发版中 · ${plan.collection}`, running, "blue");
+  return buildResultCard(`发版中 · ${plan.collection}`, running, "blue", value.cwd);
 }

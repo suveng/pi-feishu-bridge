@@ -52,6 +52,17 @@ export function buttonRow(buttons: Array<Record<string, unknown>>): Record<strin
   };
 }
 
+/**
+ * 二级卡的「← 返回任务池」行：把同一张卡换回任务池面板（op=back-to-pool，处理在 pool-panel-callbacks）。
+ *
+ * 必须带 cwd：这些卡的回调在 daemon 进程里跑，`process.cwd()` 不一定是卡片所属工作区。
+ * 2026-12-11 黄智样反馈：版本清单 / 发版审查 / 发版确认这几张卡把面板整张替换掉，
+ * 又没有回来的入口，用户点进去只能重新发 /pool。
+ */
+export function backToPoolRow(cwd: string): Record<string, unknown> {
+  return buttonRow([panelButton("← 返回任务池", { op: "back-to-pool", cwd })]);
+}
+
 /** 一段 markdown（超长截断并留提示，避免整卡超限发不出去） */
 function markdownItem(content: string): Record<string, unknown> {
   const text =

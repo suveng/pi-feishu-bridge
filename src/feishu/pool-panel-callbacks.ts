@@ -104,8 +104,10 @@ export async function handlePoolCardCallback(input: {
   if (!isPoolOp && !isPanel && !isPush) return false;
 
     // 推进卡片上的「返回任务池」：把同一张卡换回面板（不另发消息），与首屏一样带上「全部任务」清单
-    if ((action.value as Record<string, unknown> | undefined)?.op === "back-to-pool") {
-      const root = poolRootOf(process.cwd());
+    if (rawValue.op === "back-to-pool") {
+      // 二级卡（版本清单 / 发版审查 / 发版确认）都自带 cwd：不能用 daemon 的 process.cwd() 猜工作区
+      const backCwd = typeof rawValue.cwd === "string" && rawValue.cwd ? rawValue.cwd : process.cwd();
+      const root = poolRootOf(backCwd);
       if (!root) {
         return notifyPoolNoop(
           transport,
@@ -113,7 +115,7 @@ export async function handlePoolCardCallback(input: {
           "没找到需求池目录（工作区根下的 知识库/需求池），先把知识库放回去再点一次。",
         );
       }
-      return renderTaskListPanel(root, { cwd: process.cwd() });
+      return renderTaskListPanel(root, { cwd: backCwd });
     }
 
     // 面板「设置 → 同步需求池」：从 feedback 多维表格拉新问题入版本池，只要一条命令就能跑

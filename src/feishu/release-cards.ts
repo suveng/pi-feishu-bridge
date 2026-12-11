@@ -23,7 +23,7 @@ import {
 } from "./release-tasks.ts";
 import { REVIEW_KINDS, type ReviewKind } from "./release-review.ts";
 import { readCollections, type CollectionRecord } from "./collections.ts";
-import { buttonRow, panelButton } from "./pool-panel-ui.ts";
+import { backToPoolRow, buttonRow, panelButton } from "./pool-panel-ui.ts";
 
 /** 版本列表里一屏最多显示多少个版本（超出的用 /version-list 看） */
 export const MAX_CARD_VERSION_ROWS = 10;
@@ -155,6 +155,8 @@ export function buildVersionsCard(input: { rows: VersionRow[]; cwd: string; pool
     }
     elements.push({ tag: "hr" });
   }
+  // 这张卡会把任务池面板整张替换掉（回调响应换卡），必须留一条回面板的路
+  elements.push(backToPoolRow(input.cwd));
   return {
     schema: "2.0",
     config: { wide_screen_mode: true, update_multi: true },
@@ -214,6 +216,8 @@ export function buildReviewPickCard(input: { version: string; cwd: string }): ob
             },
           ],
         },
+        // 勾选卡同样是把面板换掉的二级卡，不能让人卡在这里回不去
+        backToPoolRow(input.cwd),
       ],
     },
   };
@@ -280,6 +284,7 @@ export function buildCompleteCard(input: {
     lines.push("等它们都变成「已发生产」再回来点完成。");
     elements.push({ tag: "markdown", content: lines.join("\n") });
   }
+  elements.push(backToPoolRow(input.cwd));
   return {
     schema: "2.0",
     config: { wide_screen_mode: true, update_multi: true },

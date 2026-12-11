@@ -146,6 +146,23 @@ test("TC-F-RELEASE-002-31 勾选卡：七套口径可多选（不预选），提
   assert.equal(callback!.value.cwd, "/tmp/ws");
 });
 
+test("TC-BRIDGE-CMDCARD-07 三张发版二级卡都把面板整张换掉，必须带「← 返回任务池」且 value 带 cwd", () => {
+  // 2026-12-11 黄智样反馈：版本清单 / 发版审查 / 完成版本 点进去后没有返回按钮，只能重新发 /pool
+  const cwd = "/tmp/ws";
+  const cards: Array<[string, any]> = [
+    ["版本清单卡", buildVersionsCard({ rows: [], cwd, poolRoot: "/tmp/ws/知识库/需求池" })],
+    ["发版审查勾选卡", buildReviewPickCard({ version: "1.0", cwd })],
+    ["完成版本卡", buildCompleteCard({ version: "1.0", cwd, total: 0, canComplete: true, blockers: [] })],
+    ["完成版本阻塞卡", buildCompleteCard({ version: "1.0", cwd, total: 1, canComplete: false, blockers: [] })],
+  ];
+  for (const [name, card] of cards) {
+    const back = buttons(card).filter((btn) => btn.value.op === "back-to-pool");
+    assert.equal(back.length, 1, `${name} 要且只要一个「返回任务池」按钮`);
+    assert.equal(back[0].text, "← 返回任务池");
+    assert.deepEqual(back[0].value, { op: "back-to-pool", cwd }, `${name} 的返回按钮必须带 cwd`);
+  }
+});
+
 test("TC-F-RELEASE-002-50 勾选卡标题能反解版本：behaviors 丢失时靠它兜底，不是本卡就不猜", () => {
   const v2 = JSON.stringify({
     schema: "2.0",
