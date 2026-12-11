@@ -67,3 +67,27 @@ test("TC-F-RELEASE-002-45 config.pi.json 的 devNotifyWebhook 会被读取并去
     setRuntimeSource(PI_SOURCE);
   }
 });
+
+// 用 FEISHU_APP_ID/SECRET 启的实例走 env 分支，那条通路也得能配同一个出口
+test("TC-F-RELEASE-002-46 环境变量 FEISHU_DEV_NOTIFY_WEBHOOK 走 env 分支", () => {
+  const saved = {
+    hook: process.env.FEISHU_DEV_NOTIFY_WEBHOOK,
+    id: process.env.FEISHU_APP_ID,
+    sec: process.env.FEISHU_APP_SECRET,
+  };
+  try {
+    process.env.FEISHU_APP_ID = "cli_env";
+    process.env.FEISHU_APP_SECRET = "s";
+    process.env.FEISHU_DEV_NOTIFY_WEBHOOK = " https://open.feishu.cn/open-apis/bot/v2/hook/env ";
+    assert.equal(loadBaseConfig()?.devNotifyWebhook, "https://open.feishu.cn/open-apis/bot/v2/hook/env");
+  } finally {
+    for (const [key, value] of Object.entries({
+      FEISHU_DEV_NOTIFY_WEBHOOK: saved.hook,
+      FEISHU_APP_ID: saved.id,
+      FEISHU_APP_SECRET: saved.sec,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

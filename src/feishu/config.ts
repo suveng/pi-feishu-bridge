@@ -346,6 +346,8 @@ export function loadBaseConfig(): FeishuConfig | undefined {
       language: (env("LANGUAGE") as "zh" | "en") || DEFAULT_CONFIG.language,
       // 版本完结播报群 chat_id（oc_ 开头）；空则按群名兜底查
       releaseAnnounceChatId: env("RELEASE_ANNOUNCE_CHAT_ID")?.trim() || undefined,
+      // 开发通知群 webhook：env 分支也要认，否则用 FEISHU_APP_ID 启的实例无从配置
+      devNotifyWebhook: env("DEV_NOTIFY_WEBHOOK")?.trim() || undefined,
       reactEmoji: env("REACT_EMOJI") || DEFAULT_CONFIG.reactEmoji,
       autoStart: env("AUTO_START") ? env("AUTO_START") !== "0" : DEFAULT_CONFIG.autoStart,
       parseInteractiveCards: parseBool(env("PARSE_INTERACTIVE_CARDS"), DEFAULT_CONFIG.parseInteractiveCards!),
