@@ -98,6 +98,8 @@ export async function sendCollectionIntakeCard(input: {
   collectionHint?: string;
   /** 群聊里点的卡片不拉全体成员（与提交回调同口径） */
   chatType?: string;
+  /** 话题上下文：为 true 时卡片回复原消息，落进话题详情而不是群主消息流 */
+  topic?: boolean;
 }): Promise<void> {
   const root = poolRootOf(input.cwd);
   if (!root) {
@@ -114,15 +116,18 @@ export async function sendCollectionIntakeCard(input: {
     return;
   }
   const collections = readCollections(root).map((item) => ({ name: item.name }));
-  await input.transport.createCard(
-    input.chatId,
-    buildCollectionIntakeCard(draft, {
-      collections,
-      ...(input.collectionHint ? { collectionHint: input.collectionHint } : {}),
-      cwd: input.cwd,
-      session: input.chatType === "group" ? "group" : "p2p",
-    }),
-  );
+  const card = buildCollectionIntakeCard(draft, {
+    collections,
+    ...(input.collectionHint ? { collectionHint: input.collectionHint } : {}),
+    cwd: input.cwd,
+    session: input.chatType === "group" ? "group" : "p2p",
+  });
+  // 话题群：回复原消息，飞书会把卡片归进该话题；私聊 / 普通群继续平铺（避免回复簇互相刷掉）
+  if (input.topic) {
+    await input.transport.replyCard(input.messageId, card);
+    return;
+  }
+  await input.transport.createCard(input.chatId, card);
 }
 
 /**

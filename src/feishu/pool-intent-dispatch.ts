@@ -12,6 +12,7 @@ import { debugLog } from "./debug.ts";
 import { activeCollections } from "./collections.ts";
 import { buildPoolIntentCard } from "./nl-pool-card.ts";
 import { parsePoolIntent } from "./nl-pool-intent.ts";
+import { sendCommandCard } from "./command-card.ts";
 import { poolRootOf } from "./requirement-pool.ts";
 import { isAutoCreatedRequirementChat } from "./requirement-chat.ts";
 import type { FeishuTransport } from "./transport.ts";
@@ -44,7 +45,8 @@ export async function dispatchPoolIntent(input: {
       sessionKind: msg.chatType === "p2p" ? "p2p" : "group",
       cwd,
     });
-    await transport.createCard(msg.chatId, card);
+    // 话题群里回复原消息，卡片才会落进话题详情（与斜杠命令面板同口径）
+    await sendCommandCard({ transport, msg, card });
     debugLog("feishu.pool.nl_intent", {
       messageId: msg.messageId,
       collection: intent.collection,

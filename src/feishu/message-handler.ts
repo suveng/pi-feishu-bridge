@@ -13,6 +13,7 @@ import type { FeishuBridgeStore } from "./bridge-store.ts";
 import type { FeishuTransport } from "./transport.ts";
 import { handleFeishuCommand } from "./message-commands.ts";
 import { buildIntakeDraftInstruction, detectSetWithoutDraft, sendIntakeCardAfterDraft } from "./pool-intake-auto.ts";
+import { isTopicMessage } from "./command-card.ts";
 import type { PendingIntake } from "./pool-intake-auto.ts";
 import type { FeishuMessageHandlerHooks } from "./message-commands.ts";
 import type { FeishuMessage } from "./types.ts";
@@ -225,6 +226,8 @@ export class FeishuMessageHandler {
           chatId: msg.chatId,
           messageId: msg.messageId,
           ...(msg.chatType ? { chatType: msg.chatType } : {}),
+          // 话题群里草稿卡也要落回当前话题，否则用户在话题详情里看不到
+          ...(isTopicMessage(msg) ? { topic: true } : {}),
           pending: pendingIntake,
         });
       }

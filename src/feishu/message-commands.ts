@@ -15,6 +15,7 @@ import { poolRootOf } from "./requirement-pool.ts";
 import { renderPoolPanel, renderTaskListPanel } from "./pool-panel-actions.ts";
 import type { PoolPanelPage } from "./pool-panel-types.ts";
 import { sendCollectionIntakeCard } from "./pool-intent-actions.ts";
+import { isTopicMessage, sendCommandCard } from "./command-card.ts";
 import { formatWsConnectionStatus } from "./ws-status.ts";
 import type { ConversationRuntime } from "./runtime.ts";
 import type { FeishuBridgeStore } from "./bridge-store.ts";
@@ -169,9 +170,11 @@ export async function handleFeishuCommand(
       await transport.replyText(msg.messageId, "当前工作区下没有 知识库/需求池，无法打开任务池面板。");
       return true;
     }
-    await transport.createCard(
-      msg.chatId,
-      renderPoolPanel(root, {
+    // 话题群里必须回复原消息，否则面板掉到群主消息流、话题详情里看不到
+    await sendCommandCard({
+      transport,
+      msg,
+      card: renderPoolPanel(root, {
         cwd,
         page: "settings",
         notice: {
@@ -180,7 +183,7 @@ export async function handleFeishuCommand(
             "`/stage-owners` 已并入 /pool 面板的「设置」页：「阶段固定 @ 人」绑定、「解绑阶段 @ 人」解除，不用再记命令。",
         },
       }),
-    );
+    });
     return true;
   }
 
@@ -195,14 +198,22 @@ export async function handleFeishuCommand(
     // /pool：发按钮面板。统计现算，卡片本身不读盘；
     // 首屏直接把「全部任务」清单带出来（用户要求：打开面板不仅展开任务二级菜单，还要自动查全部任务）
     if (command.command.kind === "panel") {
-      await transport.createCard(msg.chatId, renderTaskListPanel(root, { cwd }));
+      await sendCommandCard({ transport, msg, card: renderTaskListPanel(root, { cwd }) });
       return true;
     }
 
     // `/set [任务集]`：草稿直接入任务集（集选错会建错群，所以先弹预填卡确认）
     if (command.command.kind === "draft-set") {
       const hint = command.command.collection;
-      await sendCollectionIntakeCard({ transport, chatId: msg.chatId, messageId: msg.messageId, cwd, chatType: msg.chatType, ...(hint ? { collectionHint: hint } : {}) });
+      await sendCollectionIntakeCard({
+        transport,
+        chatId: msg.chatId,
+        messageId: msg.messageId,
+        cwd,
+        chatType: msg.chatType,
+        topic: isTopicMessage(msg),
+        ...(hint ? { collectionHint: hint } : {}),
+      });
       return true;
     }
 
@@ -217,9 +228,10 @@ export async function handleFeishuCommand(
         ? "collections"
         : "tasks";
     debugLog("feishu.pool.legacy_command", { command: typed, kind: command.command.kind });
-    await transport.createCard(
-      msg.chatId,
-      renderPoolPanel(root, {
+    await sendCommandCard({
+      transport,
+      msg,
+      card: renderPoolPanel(root, {
         cwd,
         page,
         notice: {
@@ -227,7 +239,7 @@ export async function handleFeishuCommand(
           content: `\`${typed}\` 已并入 /pool 面板：看清单、建任务、改说明、撤销推进、换池、归集、版本与任务集操作都在面板按钮里，不用再记命令。`,
         },
       }),
-    );
+    });
     return true;
   }
 

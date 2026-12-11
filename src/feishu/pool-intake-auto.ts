@@ -63,6 +63,8 @@ export async function sendIntakeCardAfterDraft(input: {
   chatId: string;
   messageId: string;
   chatType?: string;
+  /** 话题上下文：卡片回复原消息，落进话题详情 */
+  topic?: boolean;
   pending: PendingIntake;
 }): Promise<void> {
   const { transport, chatId, messageId, pending } = input;
@@ -82,6 +84,7 @@ export async function sendIntakeCardAfterDraft(input: {
       messageId,
       cwd: pending.cwd,
       ...(input.chatType ? { chatType: input.chatType } : {}),
+      ...(input.topic ? { topic: true } : {}),
       ...(pending.collection ? { collectionHint: pending.collection } : {}),
     });
     debugLog("feishu.pool.intake_auto.card_sent", { chatId, collection: pending.collection, title: draft.title });
