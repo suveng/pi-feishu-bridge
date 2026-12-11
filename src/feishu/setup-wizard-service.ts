@@ -13,6 +13,9 @@
  * - Path A 创建是**两段显式动作**：/setup create（或按钮）只出示风险确认卡并置
  *   createRequested=true；/setup confirm-create 只在 createRequested=true 时受理，
  *   绝不因「到达阶段 3」就隐式创建（API 建的定义删不掉，官方告诫）。
+ * - B5：创建 POST 网络超时/无业务码 = 结果未知（可能已创建）：落盘 createUncertainAt，
+ *   阻断一切自动重试，出「结果未知」卡（审批后台深链）；owner 要么 /setup code 收编
+ *   既有定义，要么重新走两段显式确认全新创建。绝不静默重 POST。
  *
  * 诚实口径：开权限/发版对扫码应用无 API，必须人类点；发版探针用只读审批接口
  * 区分「权限未生效(99991672/Access denied)」与「已过鉴权(实例不存在属预期)」，
@@ -26,6 +29,7 @@ import { runSetupDoctor, type SetupDoctorReport } from "./setup-doctor.ts";
 import {
   buildSetupWizardCard,
   buildSetupWizardConfirmCard,
+  buildSetupWizardUncertainCard,
   isSetupWizardActionValue,
   parseSetupWizardActionValue,
 } from "./setup-wizard-cards.ts";
@@ -33,6 +37,7 @@ import {
   SETUP_WIZARD_USAGE,
   buildApprovalCreatePayload,
   grantedScopesFrom,
+  isAmbiguousCreateFailure,
   missingWizardScopes,
   type SetupWizardCommand,
   type SetupWizardState,
@@ -274,6 +279,11 @@ export class FeishuSetupWizardService {
         const cfgCode = this.deps.getConfig()?.learnApproval?.approvalCode?.trim();
         const code = state.approvalCode?.trim() || cfgCode;
         if (!code) {
+          if (state.createUncertainAt) {
+            return this.render(state, {
+              note: "上次创建请求超时，结果未知：请先去审批后台确认——已有定义就 /setup code <approval_code> 收编；确认没建再 /setup create → /setup confirm-create 显式重试。",
+            });
+          }
           return this.render(state, {
             note: "还缺 approvalCode：选 Path A（/setup create → 显式确认）或 Path B（控制台建好后 /setup code <approval_code>）。",
           });
@@ -317,6 +327,14 @@ export class FeishuSetupWizardService {
 
   /** Path A 第二段：显式确认后才 POST 创建（官方告诫：API 建的定义删不掉）。 */
   private async confirmCreate(state: SetupWizardState): Promise<object | string> {
+    // B5 阻断门（fail-closed）：上次创建结果未知且未经重新显式确认 → 绝不 POST。
+    // 以最新落盘状态为准（重启恢复后同样拦住）。
+    const latest = this.deps.store.get() ?? state;
+    if (latest.createUncertainAt && !latest.createRequested) {
+      return this.render(latest, {
+        note: "⚠️ 上次创建请求超时，结果未知（可能已创建，API 建的定义删不掉）：已阻断自动重试。请先去审批后台确认，再 /setup code 收编或重新显式确认创建。",
+      });
+    }
     if (state.phase !== 3 || !state.createRequested) {
       // fail-closed：没经过风险告知（createRequested=false）绝不创建
       return "⚠️ 未受理：请先发 /setup create（或点卡片「让 Agent 创建」）阅读风险告知——API 创建的审批定义无法停用、删除——再显式确认。";
@@ -346,11 +364,15 @@ export class FeishuSetupWizardService {
       });
       const code = String(data?.approval_code ?? "").trim();
       if (!code) {
-        return this.render(fresh, { note: "❌ 创建响应缺 approval_code，未写配置。请重试或改走 Path B。" });
+        // B5：响应到了却没有 approval_code——同样无法确认是否已创建，按结果未知处理，不鼓励盲目重试
+        const next = this.save({ ...fresh, createRequested: false, createUncertainAt: Date.now() });
+        debugLog("feishu.setup_wizard.create_uncertain", { reason: "missing-approval-code" });
+        return this.render(next, { note: "❌ 创建响应缺 approval_code：无法确认服务端是否已创建，按「结果未知」处理（已阻断自动重试）。" });
       }
       // M1 核心：POST 拿到 code 后**立即**落盘 createRequested=false + code + path=A（探针之前）——
-      // 探针瞬时失败后再确认/双击也绝不会二次 POST 造出第二个删不掉的定义
-      let next = this.save({ ...fresh, approvalCode: code, path: "A", createRequested: false });
+      // 探针瞬时失败后再确认/双击也绝不会二次 POST 造出第二个删不掉的定义；
+      // B5：拿到 code 即结果已知，清除不确定标记
+      let next = this.save({ ...fresh, approvalCode: code, path: "A", createRequested: false, createUncertainAt: undefined });
       const def = await this.probeDefinition(code);
       if (!def.ok) {
         return this.render(next, { note: `定义已创建（code=${code}），但完成探针未通过：${def.detail}\n**不会重复创建**；稍后 /setup done 或 /setup code ${code} 复检即可。` });
@@ -360,6 +382,13 @@ export class FeishuSetupWizardService {
       return this.render(res.state, { ...res, note: `✅ 已通过 API 创建审批定义：\`${code}\`（删不掉，请知悉）。\n${res.note ?? ""}` });
     } catch (error) {
       const info = error instanceof ApprovalApiError ? { code: error.code, msg: error.message } : extractApprovalError(error);
+      // B5：无业务码（网络超时/连接中断等）= 结果未知：服务端可能已创建而响应没回来。
+      // 落盘不确定标记 + 复位确认标记，阻断自动重试，交给 owner 去审批后台对账。
+      if (isAmbiguousCreateFailure(info)) {
+        const next = this.save({ ...fresh, createRequested: false, createUncertainAt: Date.now() });
+        debugLog("feishu.setup_wizard.create_uncertain", { reason: "ambiguous-failure", error: info.msg });
+        return this.render(next, { note: `🚨 创建请求网络异常（${info.msg}）：结果未知，服务端可能已创建定义。已阻断自动重试，请先去审批后台确认。` });
+      }
       const kind = classifyApprovalFailure(info);
       const note = kind.kind === "scope"
         ? `❌ 创建被拒（缺权限/未生效）：${info.msg}\n请确认 approval:approval 已开通**且已发布新版本**（/setup wizard 重新定位步骤）。`
@@ -398,7 +427,7 @@ export class FeishuSetupWizardService {
         note: `❌ 定义探针未通过，未写配置：${def.detail}\n请确认：表单里有**多行文本**控件、审批人是你自己、应用已发布且 approval 权限已生效。`,
       });
     }
-    const next = this.save({ ...state, approvalCode: code, path: "B", createRequested: false, phase: 4 });
+    const next = this.save({ ...state, approvalCode: code, path: "B", createRequested: false, createUncertainAt: undefined, phase: 4 });
     const res = await this.runAgentSteps(next);
     return this.render(res.state, { ...res, note: `✅ 定义探针通过（\`${code}\`）。\n${res.note ?? ""}` });
   }
@@ -597,6 +626,13 @@ export class FeishuSetupWizardService {
 
   private render(state: SetupWizardState, opts?: { note?: string; doctor?: SetupDoctorReport }): object {
     const ctx = { appId: this.deps.getConfig()?.appId, configPath: this.deps.configPath };
+    // B5：结果未知态优先渲染「结果未知」卡（重启恢复/任何入口都看得到提醒）；
+    // 重新 /setup create 显式确认后（createRequested=true）才回到风险确认卡（带额外告诫）。
+    if (!state.completed && state.phase === 3 && state.createUncertainAt && !state.approvalCode) {
+      return state.createRequested
+        ? buildSetupWizardConfirmCard(state, ctx, opts)
+        : buildSetupWizardUncertainCard(state, ctx, opts);
+    }
     if (!state.completed && state.phase === 3 && state.createRequested) {
       return buildSetupWizardConfirmCard(state, ctx, opts);
     }

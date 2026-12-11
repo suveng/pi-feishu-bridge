@@ -24,6 +24,13 @@ export type FeishuConfig = {
   cardActionWebhookPort?: number;
   cardActionWebhookPath?: string;
   /**
+   * B4：webhook 卡片回调的重放新鲜度窗口（毫秒，默认 300000=5 分钟）。
+   * 配置了 verificationToken/encryptKey 时，时间戳早于 now-窗口 的回调一律拒绝。
+   */
+  cardActionReplayWindowMs?: number;
+  /** B4：回调时间戳允许超前本机时钟的偏差（毫秒，默认 60000=60 秒）。 */
+  cardActionClockSkewMs?: number;
+  /**
    * 开发者后台「事件与回调」的 Verification Token：webhook 模式卡片回调的签名校验。
    * 未设置时 webhook 通道不做签名校验（启动时打警告）；WS 通道不需要。
    */

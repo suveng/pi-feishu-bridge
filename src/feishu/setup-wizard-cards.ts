@@ -193,6 +193,15 @@ export function buildSetupWizardCard(state: SetupWizardState, ctx: SetupWizardCa
 export function buildSetupWizardConfirmCard(state: SetupWizardState, ctx: SetupWizardCardContext, opts?: SetupWizardCardOptions): object {
   const elements: any[] = [];
   if (opts?.note) elements.push(md(opts.note));
+  // B5：上次创建结果未知时，重新确认前必须把「可能已存在、再建就是第二个删不掉的定义」说透
+  if (state.createUncertainAt) {
+    elements.push(md([
+      "🚨 **上次创建请求超时，结果未知**：服务端可能已经创建了定义（API 建的删不掉）。",
+      `请先打开[审批管理后台（开发者模式）](${APPROVAL_ADMIN_LIST_URL})确认是否已有「Pi 进化审批」：`,
+      "- **已存在** → 点编辑，从地址栏 `definitionCode=` 取 code，发 `/setup code <approval_code>` 收编，**不要再确认创建**；",
+      "- **确认不存在** → 再点下方按钮显式确认全新创建（可能产生第二个删不掉的定义，风险自负）。",
+    ].join("\n")));
+  }
   elements.push(md(PATH_A_CAVEATS));
   elements.push(md([
     "确认后将创建：**Pi 进化审批**（一个多行文本控件，审批人=你本人，全企业可发起，撤销开关开启）。",
@@ -203,6 +212,31 @@ export function buildSetupWizardConfirmCard(state: SetupWizardState, ctx: SetupW
   elements.push({ tag: "hr" });
   elements.push(md(GATE_FOOTER));
   return shell("⚠️ Path A 风险确认 · 配置向导", "orange", elements);
+}
+
+/**
+ * B5：创建 POST 网络超时后的「结果未知」卡：阻断自动重试，给审批后台深链，
+ * 让 owner 二选一：找到定义 → /setup code 交 code 收编；确认没建 → 重新走
+ * /setup create → confirm-create 显式确认。本卡**不放**确认创建按钮（必须重新读风险告知）。
+ */
+export function buildSetupWizardUncertainCard(state: SetupWizardState, ctx: SetupWizardCardContext, opts?: SetupWizardCardOptions): object {
+  const elements: any[] = [];
+  if (opts?.note) elements.push(md(opts.note));
+  elements.push(md([
+    "🚨 **创建请求超时，结果未知**：POST 创建审批定义时网络超时/无响应，服务端**可能已经创建**了定义，也可能没有。",
+    "官方没有 tenant token 的「按名查定义」API，无法自动对账；API 建的定义**无法停用、删除**，所以**已阻断自动重试**，绝不静默再 POST。",
+    "请你去审批后台确认（开发者模式列表）：",
+  ].join("\n")));
+  elements.push(actions(linkButton("打开审批管理后台", APPROVAL_ADMIN_LIST_URL)));
+  elements.push(md([
+    "确认后二选一：",
+    "1. **已有「Pi 进化审批」** → 点它的编辑，从地址栏 `definitionCode=` 取 code，发送 `/setup code <approval_code>` 收编既有定义（探针通过后自动写配置，不会重建）；",
+    "2. **确认没有创建出来** → 发送 `/setup create` 重新阅读风险告知，再 `/setup confirm-create` 显式确认全新创建。",
+    "状态已落盘，daemon 重启后本提醒仍在；收编或显式重建成功前不会自动重试。",
+  ].join("\n")));
+  elements.push({ tag: "hr" });
+  elements.push(md(GATE_FOOTER));
+  return shell("🚨 创建结果未知 · 配置向导", "red", elements);
 }
 
 function buildCompletedCard(state: SetupWizardState, ctx: SetupWizardCardContext, opts?: SetupWizardCardOptions): object {
