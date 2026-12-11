@@ -110,11 +110,36 @@ test("委派工具参数出「谁 · 干什么」，不打 JSON", () => {
     },
     label: "代码评审",
   };
-  const out = summarizeToolArgs(args, 40, "subagent");
+  const out = summarizeToolArgs(args, 60, "subagent");
   assert.equal(out.startsWith("reviewer · 对需求"), true);
   assert.equal(out.includes("{"), false);
-  assert.equal(out.length <= 40, true);
-  assert.equal(toolDetailLimit("subagent", 200), 40);
+  assert.equal(out.length <= 60, true);
+  assert.equal(toolDetailLimit("subagent", 200), 60);
+});
+
+test("委派工具真实入参是 {args:{…}}：内层优先，后台/多 agent 都能认", () => {
+  // pi-subagents 只声明了 args 一个字段，模型真实调用就是这个形状
+  assert.equal(
+    summarizeToolArgs({ args: { agent: "kb-scout", task: "摸清认证模块入口" } }, 60, "subagent"),
+    "kb-scout · 摸清认证模块入口",
+  );
+  // async 是字符串 "true" 也要当成后台
+  assert.equal(
+    summarizeToolArgs({ args: { agent: "kb-dev", task: "改入口", async: "true" } }, 60, "subagent"),
+    "kb-dev · 改入口 · 后台",
+  );
+  // 并行：只报数量与前两个名字，不贴 task 全文
+  const parallel = summarizeToolArgs(
+    { args: { parallel: [{ agent: "kb-dev" }, { agent: "kb-reviewer" }, { agent: "kb-gate" }], task: "并行改三个模块" } },
+    60,
+    "subagent",
+  );
+  assert.equal(parallel.startsWith("3 个 agent：kb-dev+kb-reviewer"), true);
+  // 管理动作只有 action，没有 agent
+  assert.equal(
+    summarizeToolArgs({ args: { action: "status", id: "r-1" } }, 60, "subagent"),
+    "status",
+  );
 });
 
 test("委派参数顶层 task 也认，没有 agent/task 时回落 JSON", () => {

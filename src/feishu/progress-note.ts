@@ -70,6 +70,8 @@ const DEFAULT_REFRESH_SECONDS = 5;
 const TITLE_DETAIL_CHARS = 30;
 /** 选择题摘要上限：本来就短，40 字足够分辨是哪道题 */
 const STRUCTURED_ARG_CHARS = 40;
+/** 委派摘要上限：要比选择题宽，才放得下「动作 · agent · 任务 · 后台」四段 */
+const DISPATCH_ARG_CHARS = 60;
 /** 命令行工具的上限：手机上 200 字命令会占满整屏，后半段多是参数噪音 */
 const COMMAND_TOOL_CHARS = 60;
 /** 参数是一整篇结构化 JSON 的工具：自己拼摘要，绝不打印原始 JSON。
@@ -93,7 +95,7 @@ export function toolDetailLimit(
   commandChars: number = DEFAULT_COMMAND_CHARS,
 ): number {
   if (STRUCTURED_ARG_TOOLS.has(toolName)) return Math.min(STRUCTURED_ARG_CHARS, commandChars);
-  if (DISPATCH_ARG_TOOLS.has(toolName)) return Math.min(STRUCTURED_ARG_CHARS, commandChars);
+  if (DISPATCH_ARG_TOOLS.has(toolName)) return Math.min(DISPATCH_ARG_CHARS, commandChars);
   if (COMMAND_TOOL_NAMES.has(toolName)) return Math.min(COMMAND_TOOL_CHARS, commandChars);
   return commandChars;
 }
@@ -171,29 +173,88 @@ function summarizeQuestions(args: unknown): string {
 }
 
 /**
- * 委派参数摘要：`reviewer · 对需求 R-20261124-充值订单页查询区重做`。
- * subagent 的参数是 { agent, task, options } 这种嵌套结构，直接打 JSON 会把
- * 工具名、上下文、任务全文、输出路径一起贴进卡片（截图里那种一屏乱码）。
- * 只取 agent 与 task 首行；两样都拿不到就返回空串，让调用方回落。
+ * 委派参数摘要：`kb-scout · 摸清认证模块入口 · 后台`。
+ * subagent 的唯一入参字段是 `args`，真实调用是 `{args:{agent,task,…}}`，
+ * 直接打 JSON 会把任务全文、上下文、输出路径一起贴进卡片（截图里那种一屏乱码）。
+ * 只取动作 / agent 名 / 任务首行 / 是否后台；全都拿不到就返回空串，让调用方回落。
  */
 function summarizeDispatch(args: unknown, maxChars: number): string {
   if (typeof args !== "object" || args === null) return "";
   const record = args as Record<string, unknown>;
-  // pi-subagents 的入参比看起来多一层：agent 在顶层，task 常在 options 里
+  const inner = liftDispatchArgs(record);
   const options =
-    typeof record.options === "object" && record.options !== null
-      ? (record.options as Record<string, unknown>)
+    typeof inner.options === "object" && inner.options !== null && !Array.isArray(inner.options)
+      ? (inner.options as Record<string, unknown>)
       : {};
   const pick = (key: string): string => {
-    const top = typeof record[key] === "string" ? (record[key] as string) : "";
+    const top = typeof inner[key] === "string" ? (inner[key] as string) : "";
     const nested = typeof options[key] === "string" ? (options[key] as string) : "";
     return (top || nested).trim();
   };
-  const agent = pick("agent");
-  const rawTask = pick("task");
+  // 管理动作（status / wait / stop）没有 agent，字段名本身就是最有用的信息
+  const action = pick("action");
+  const names = dispatchAgentNames(inner, options);
+  const rawTask = pick("task") || pick("description");
   const task = rawTask ? toSingleLine(rawTask, DISPATCH_TASK_CHARS) : "";
-  const name = [agent, task].filter(Boolean).join(" · ");
-  return name ? toSingleLine(name, maxChars) : "";
+  const async = isTrueFlag(inner.async) || isTrueFlag(options.async);
+  const parts: string[] = [];
+  if (action) parts.push(action);
+  if (names.length === 1) parts.push(names[0]);
+  else if (names.length > 1) parts.push(`${names.length} 个 agent：${names.slice(0, 2).join("+")}`);
+  if (task) parts.push(task);
+  if (async) parts.push("后台");
+  if (parts.length === 0) return "";
+  return toSingleLine(parts.join(" · "), maxChars);
+}
+
+/**
+ * pi-subagents 的唯一入参字段是 `args`：真实调用长成 `{args:{agent,task,…}}`，
+ * 扁平写法 `{agent,task}` 仍然兼容。内层优先——它才是调用方真正填的那份。
+ */
+function liftDispatchArgs(record: Record<string, unknown>): Record<string, unknown> {
+  const nested = record.args;
+  if (typeof nested !== "object" || nested === null || Array.isArray(nested)) return record;
+  return { ...record, ...(nested as Record<string, unknown>) };
+}
+
+/** 从单/多/链式/并行/工作流五种入参里收集 agent 名（去重保序） */
+function dispatchAgentNames(
+  inner: Record<string, unknown>,
+  options: Record<string, unknown>,
+): string[] {
+  const names: string[] = [];
+  const push = (value: unknown): void => {
+    if (typeof value === "string") {
+      const text = value.trim();
+      if (text && !names.includes(text)) names.push(text);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) push(item);
+      return;
+    }
+    if (typeof value === "object" && value !== null) {
+      const record = value as Record<string, unknown>;
+      if (record.agent !== undefined) push(record.agent);
+      else if (record.parallel !== undefined) push(record.parallel);
+      else if (record.steps !== undefined) push(record.steps);
+    }
+  };
+  push(inner.agent);
+  push(inner.agents);
+  push(inner.chain);
+  push(inner.parallel);
+  push(inner.steps);
+  push(options.agent);
+  if (inner.workflow !== undefined || options.script !== undefined || options.scriptPath !== undefined) {
+    push("workflow");
+  }
+  return names;
+}
+
+/** 布尔标志可能在入参里是字符串 "true"（模型常这么填） */
+function isTrueFlag(value: unknown): boolean {
+  return value === true || value === "true";
 }
 
 /** 压成单行并按上限截断（中部省略，保住命令开头与结尾） */
