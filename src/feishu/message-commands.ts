@@ -6,6 +6,7 @@
  * 本文件是**纯搬移**（`this.conversations` → 入参 `conversations` 等），不改任何行为。
  */
 import { buildDeliveryCard, buildModelCard, buildResumeCard, buildThinkingCard } from "./cards.ts";
+import { buildCompactFailureCard, buildCompactSuccessCard } from "./compact-cards.ts";
 import { debugLog } from "./debug.ts";
 import { loadConfig } from "./config.ts";
 import { handleConfigCommand } from "./config-command.ts";
@@ -111,6 +112,40 @@ export async function handleFeishuCommand(
     await conversations.stopConversation(key, async (reply) => {
       await transport.replyText(msg.messageId, reply);
     });
+    return true;
+  }
+
+  if (command.name === "compact") {
+    // 私聊门（fail-closed）：压缩会改变会话的模型上下文，群聊里任何人不得动全员共用的会话
+    if (msg.chatType !== "p2p") {
+      await transport.replyText(msg.messageId, "/compact 仅支持在与机器人的私聊中使用（压缩会改变会话上下文，不外溢到群）。");
+      return true;
+    }
+    // 身份门（fail-closed）：拿不到发送者身份一律拒绝，与 /search、/meeting 同口径
+    const sender = String(msg.senderOpenId ?? "").trim();
+    if (!sender) {
+      await transport.replyText(msg.messageId, "无法确认发送者身份，已拒绝执行（fail-closed）。");
+      return true;
+    }
+    // owner 门（fail-closed）：私聊会话 key 必须就是发送者本人的 p2p key，
+    // 只压本人会话；接线异常导致 key 与身份不一致时宁可拒绝，绝不压别人的会话
+    if (key !== `p2p:${sender}`) {
+      await transport.replyText(msg.messageId, "无法确认该会话属于你本人，已拒绝执行（fail-closed）。");
+      return true;
+    }
+    // 空闲时才预告「正在压缩」：busy 会被 runtime 立即拒绝，不该先喊一嗓子再拒绝
+    if (!conversations.getStatus(key).hasActiveRun) {
+      await transport.replyText(msg.messageId, "⏳ 正在压缩会话上下文（Pi 调模型生成总结，可能需要几十秒）…");
+    }
+    const result = await conversations.compactConversation(key, command.instructions);
+    if (result.status === "compacted") {
+      await transport.replyCard(msg.messageId, buildCompactSuccessCard(result));
+    } else if (result.status === "failed") {
+      await transport.replyCard(msg.messageId, buildCompactFailureCard(result.message));
+    } else {
+      // busy / no_session / nothing：预期内结局，直接回可读原因（与 /stop、/resume 同口径）
+      await transport.replyText(msg.messageId, result.message);
+    }
     return true;
   }
 

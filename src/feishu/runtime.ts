@@ -44,6 +44,27 @@ export type StopConversationResult =
   | { status: "stale"; message: string }
   | { status: "failed"; message: string };
 
+/**
+ * /compact 的结果（平台无关）：成功只带 token 数字，失败/拒绝必须带可读原因。
+ * - compacted：Pi 原生压缩完成（历史保留，仅模型上下文变短）
+ * - busy：正在生成回复，拒绝压缩（Pi 的 compact 会中止当前轮且不会续跑）
+ * - no_session：当前会话还没有任何内容，无可压缩
+ * - nothing：Pi 认为会话太小 / 刚压缩过，没有可压缩的历史
+ * - failed：具体失败原因（provider 报错文本等），绝不裸抛
+ */
+export type CompactConversationResult =
+  | {
+      status: "compacted";
+      tokensBefore: number;
+      estimatedTokensAfter: number | null;
+      /** 用户附带的压缩重点（原样回显在结果卡里） */
+      instructions?: string;
+    }
+  | { status: "busy"; message: string }
+  | { status: "no_session"; message: string }
+  | { status: "nothing"; message: string }
+  | { status: "failed"; message: string };
+
 export type ConversationTimeouts = {
   /** Seconds before a long-running turn sends a non-fatal notice (0 disables). */
   promptNotifySec?: number;
@@ -83,6 +104,13 @@ export interface ConversationRuntime {
   getContextStatus(key: string): Promise<ContextUsage | null>;
 
   stopConversation(key: string, onReply: (text: string) => Promise<void>, runId?: string): Promise<StopConversationResult>;
+
+  /**
+   * 用 Pi 自带的会话压缩（AgentSession.compact）压缩当前 key 对应的会话。
+   * 只压缩该 key 自己的会话（多会话隔离）；正在生成时拒绝（busy），
+   * 因为 Pi 的 compact 会先 abort 当前轮且不会自动续跑。
+   */
+  compactConversation(key: string, customInstructions?: string): Promise<CompactConversationResult>;
 
   newConversation(key: string, onReply: (text: string) => Promise<void>): Promise<void>;
 

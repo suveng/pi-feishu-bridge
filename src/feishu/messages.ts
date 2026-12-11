@@ -11,6 +11,8 @@ export type BotCommand =
   | { name: "model" }
   | { name: "thinking" }
   | { name: "stop" }
+  /** /compact [压缩重点]：用 Pi 自带的会话压缩缩短模型上下文（历史保留；仅私聊、仅本人会话） */
+  | { name: "compact"; instructions?: string }
   | { name: "workspace"; path?: string }
   | { name: "status" }
   | { name: "commands" }
@@ -213,6 +215,13 @@ export function parseBotCommand(text: string): BotCommand | undefined {
   const schedMatch = trimmed.match(/^\/sched(?:\s+([\s\S]+))?$/);
   if (schedMatch) return { name: "sched", args: (schedMatch[1] || "").trim() };
 
+  // /compact [压缩重点]：Pi 原生会话压缩（session.compact）。重点可选、可多行，
+  // 原样作为 customInstructions 传给 Pi 的总结提示词；不带参数就是默认压缩。
+  const compactMatch = trimmed.match(/^\/compact(?:\s+([\s\S]+))?$/);
+  if (compactMatch) {
+    const instructions = (compactMatch[1] || "").trim();
+    return instructions ? { name: "compact", instructions } : { name: "compact" };
+  }
   // /approvals：待我审批的单子（tenant token 代查，点击者本人的 open_id）
   if (normalized === "/approvals") return { name: "approvals" };
   // /search <关键词>：以本人用户身份搜可见消息（仅私聊、仅本人；首次需 OAuth 授权）
@@ -268,6 +277,7 @@ export function getCommandList(): string {
     "/workspace [path] — 切换工作区",
     "/status — 查看当前模型、思考强度、目录和状态",
     "/stop — 停止当前生成",
+    "/compact [压缩重点] — 压缩当前会话的模型上下文（完整历史保留；正在生成时请先 /stop；仅私聊）",
     "/delivery — 设置「正在生成时又收到新消息」怎么处理（排队 / 立即打断，仅私聊）",
     "/sched — 定时任务：到点让 Pi 跑一轮并把结果发回会话（面板 / 新建 / 一句话建任务）",
     "/approvals — 待我审批的单子（卡片里直接同意/拒绝）",

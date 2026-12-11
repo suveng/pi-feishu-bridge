@@ -21,7 +21,7 @@ import type { ResumeScope, ResumeSessionPage } from "../../feishu/cards.ts";
 import type { ReplyCardSink } from "../../feishu/reply-card.ts";
 import { normalizeThinkingLevels, type ThinkingStatus } from "../../feishu/thinking.ts";
 import type { FeishuState } from "../../feishu/types.ts";
-import type { ConversationRuntime, ConversationStatus, ContextUsage, RuntimeModel, StopConversationResult, ConversationTimeouts } from "../../feishu/runtime.ts";
+import type { ConversationRuntime, ConversationStatus, ContextUsage, RuntimeModel, StopConversationResult, CompactConversationResult, ConversationTimeouts } from "../../feishu/runtime.ts";
 import type { FeishuUiNotifyPayload } from "../../feishu/ui-notify.ts";
 import {
   buildAskCard,
@@ -469,6 +469,72 @@ export class PiConversationRuntime implements ConversationRuntime {
       await onReply(message);
       return { status: "failed", message };
     }
+  }
+
+  /**
+   * /compact：用 Pi 原生的 AgentSession.compact 压缩当前会话（不是桥接自拼摘要）。
+   *
+   * 口径：
+   * - 只压 key 自己的会话（sessions 按会话 key 隔离，私聊 key = p2p:发送者）；
+   * - 正在生成时**拒绝**：Pi 的 compact 会先 abort 当前轮且永不续跑，
+   *   静默掰掉用户正在等的回复比拒绝更糟；与 /resume、/thinking 的 busy 拒绝同口径，
+   *   提示用户先 /stop 再压缩；
+   * - 排队串行（previousTurn）：不与同一会话的 prompt 轮并发，避免撞上
+   *   Pi 的 "Agent is already processing"；入队后再查一次 busy（排队期间可能开跑）；
+   * - 失败绝不裸抛：provider 报错文本原样带回，由命令层渲染成可读回执。
+   */
+  async compactConversation(key: string, customInstructions?: string): Promise<CompactConversationResult> {
+    const busyMessage = "当前正在生成回复，/compact 会中止这一轮且不会自动续跑。请等回复完成，或先发送 /stop 再执行 /compact。";
+    if (this.activeRuns.has(key)) {
+      return { status: "busy", message: busyMessage };
+    }
+    // 还没有任何会话内容（既无缓存会话也无会话文件）：无可压缩，不创建空会话
+    const sessionFile = this.state.sessions[key];
+    if (!this.sessions.has(key) && (!sessionFile || !existsSync(sessionFile))) {
+      return { status: "no_session", message: "当前还没有会话内容：先发一条消息建立会话，再使用 /compact。" };
+    }
+    const previous = this.previousTurn(key);
+    const next = previous.then(async (): Promise<CompactConversationResult> => {
+      // 排队期间可能又有 prompt 开跑：入队后复查，绝不掰掉在跑轮
+      if (this.activeRuns.has(key)) {
+        return { status: "busy", message: busyMessage };
+      }
+      try {
+        const session = await this.getSession(key);
+        const sessionApi = session as any;
+        if (typeof sessionApi.compact !== "function") {
+          return { status: "failed", message: "当前 Pi 版本不支持会话压缩（缺少 session.compact）。请升级 Pi 后重试。" };
+        }
+        const instructions = customInstructions?.trim() || undefined;
+        debugLog("feishu.compact.start", { key, hasInstructions: Boolean(instructions) });
+        const result = await sessionApi.compact(instructions);
+        // 压缩会追写会话文件：更新 stat，避免下一条消息误判外部修改而热重载
+        this.recordSessionFileStat(key, session.sessionFile);
+        const tokensBefore = Number(result?.tokensBefore ?? 0);
+        const estimatedTokensAfter = result?.estimatedTokensAfter != null ? Number(result.estimatedTokensAfter) : null;
+        debugLog("feishu.compact.done", { key, tokensBefore, estimatedTokensAfter });
+        return {
+          status: "compacted",
+          tokensBefore,
+          estimatedTokensAfter,
+          ...(instructions ? { instructions } : {}),
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        debugLog("feishu.compact.failed", { key, error: message });
+        // Pi 的两种「无可压缩」是预期内结局，单独分类，不当 provider 故障报
+        if (/nothing to compact/i.test(message)) {
+          return { status: "nothing", message: "会话内容还很少，Pi 认为没有可压缩的历史（Nothing to compact）。" };
+        }
+        if (/already compacted/i.test(message)) {
+          return { status: "nothing", message: "刚刚已经压缩过，暂无新的可压缩历史（Already compacted）。" };
+        }
+        return { status: "failed", message };
+      }
+    });
+    // 队列只关心「上一轮何时结束」：存 void 包装；next 内部已兜住所有异常，不会 reject
+    this.queues.set(key, next.then(() => undefined, () => undefined));
+    return next;
   }
 
   async newConversation(key: string, onReply: (text: string) => Promise<void>) {
