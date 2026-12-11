@@ -244,9 +244,8 @@ export class FeishuMessageHandler {
   }
 
   /**
-   * 自然语言建任务：命中「动作词 + 池/任务集/版本」的句子就发预填卡片。
+   * 斜杠命令总入口（实现已拆到 message-commands.ts，本方法只做透传）。
    * 返回 true 表示已处理（调用方不再把这句交给 LLM）。
-   * 没有需求池、解析不命中、发卡失败，一律返回 false 让原流程继续，绝不吞消息。
    */
   private async handleCommand(msg: FeishuMessage, key: string, text: string) {
     // 2026-12-11 拆到 message-commands.ts（本文件曾 540 行、越过 500 行硬上限）
