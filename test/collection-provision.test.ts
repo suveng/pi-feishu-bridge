@@ -430,3 +430,70 @@ test("TC-POOL-197 真实回调丢了顶层 value（只有 name=set_submit）也�
   assert.equal(planned.length, 1, planned.join(","));
   assert.equal(readManifest(join(pool, "规划中", planned[0])).collection, "v1.3.7");
 });
+
+test("TC-POOL-198 /set 卡从群里点也拉全体可见成员，且管理员失败要把飞书权限原因说清楚", async () => {
+  // 2026-12-11 现场：群里点「确认加入任务集」建的群只有操作人 1 个（value.session=group 时不该跳过拉人），
+  // 且设管理员 400 只报了「Request failed with status code 400」—— 真因是应用缺 im:chat.managers:write_only。
+  const { root } = makeWorkspace();
+  const calls: Call[] = [];
+  const created: Record<string, unknown>[] = [];
+  const sent: string[] = [];
+  const transport = {
+    requestApi: async (input: Call) => {
+      calls.push({ url: input.url, method: input.method, data: input.data });
+      if (input.url.includes("/contact/v3/scopes")) {
+        return { code: 0, data: { user_ids: ["ou_a", "ou_b", "ou_c", "ou_d"], department_ids: [] } };
+      }
+      if (input.url.includes("/managers/add_managers")) {
+        // 飞书 4xx 的真实 body 在 error.response.data，axios 的 message 只有状态码
+        throw Object.assign(new Error("Request failed with status code 400"), {
+          response: {
+            data: {
+              code: 99991672,
+              msg: "Access denied. One of the following scopes is required: [im:chat, im:chat.managers:write_only]",
+            },
+          },
+        });
+      }
+      if (input.url.endsWith("/open-apis/im/v1/chats")) {
+        created.push(input.data as Record<string, unknown>);
+        return { code: 0, data: { chat_id: "oc_new_group" } };
+      }
+      return { code: 0, data: {} };
+    },
+    uploadImageResource: async () => "img_key",
+    sendText: async (_chatId: string, text: string) => {
+      sent.push(text);
+      return { ok: true };
+    },
+    replyText: async () => ({ ok: true }),
+    createCard: async () => true,
+  } as unknown as FeishuTransport;
+
+  await handleCollectionSetCard({
+    transport,
+    action: {
+      chatId: "oc_chat",
+      operatorOpenId: "ou_operator",
+      name: "set_submit",
+      // 现场 value 形态：session=group（群里点的卡片）+ op=draft-set
+      value: { cwd: root, op: "draft-set", session: "group" },
+      formValue: { set_desc: "关掉滑动音效", set_collection: "v1.3.7" },
+    } as never,
+    cwd: root,
+  });
+
+  assert.equal(created.length, 1, "没有群就要建群");
+  const members = created[0].user_id_list as string[];
+  for (const id of ["ou_a", "ou_b", "ou_c", "ou_d", "ou_operator"]) {
+    assert.ok(members.includes(id), `建群成员应包含 ${id}，实际 ${JSON.stringify(members)}`);
+  }
+  const managed = calls.filter((call) => call.url.includes("/managers/add_managers"));
+  assert.equal(managed.length, 1, "建完群要立刻设管理员");
+  assert.deepEqual((managed[0].data as { manager_ids: string[] }).manager_ids, ["ou_operator"]);
+
+  const text = sent.join("\n");
+  assert.ok(text.includes("99991672"), `提示要带飞书错误码，实际：${text}`);
+  assert.ok(text.includes("im:chat.managers:write_only"), `提示要指出缺哪个权限，实际：${text}`);
+  assert.ok(!text.includes("Request failed with status code 400"), `不许只报 HTTP 状态码，实际：${text}`);
+});
