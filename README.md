@@ -243,6 +243,13 @@ pi install git:gitee.com/suveng/pi-feishu-bridge   # 国内更快
 其他人只能停掉 daemon 后手删实例目录下的 `setup-wizard.pi.json` 再重新开始。
 Path A 创建成功后若定义探针瞬时失败，**不会重复创建**：确认标记立即复位，
 后续确认/「我弄好了」只复检既有定义（API 建的定义删不掉，防重是硬约束）。
+**创建请求网络超时 = 结果未知（B5）**：POST 创建定义时超时/无业务码响应，服务端可能已创建
+而响应没回来。官方没有 tenant token 的「按名查定义列表」API（审批概述方法列表只有 create +
+按 code get；`search_launchable` 仅 user_access_token），无法自动对账，所以向导落盘
+`createUncertainAt` 并**阻断一切自动重试**，出「结果未知」卡（附审批后台深链
+`feishu.cn/approval/admin/approvalList?devMode=on`）：owner 去后台确认，已有定义就
+`/setup code <approval_code>` 收编（探针通过才写配置，绝不重建）；确认没建再重新走
+`/setup create` → `/setup confirm-create` 两段显式确认全新创建。绝不静默重 POST。
 **卡片按钮与命令完全等价**（支持 agent 引导，也支持纯命令配置）：
 
 | 阶段 | 谁做 | 内容 / 完成探针 |
@@ -260,6 +267,8 @@ Path A 创建成功后若定义探针瞬时失败，**不会重复创建**：确
 - **owner 门 + 私聊门，全 fail-closed**：向导属于启动它的那个私聊用户；命令复核发送者，
   按钮在服务端复核 `chat_mode`（拿不到/失败/业务码非 0 一律拒绝）；非 owner 或转发到群
   的卡片点击绝不触发配置写入/定义创建。Path A 确认是两段显式动作，绝不隐式创建。
+- **创建结果未知 fail-closed（B5）**：网络超时/无业务码/响应缺 approval_code 一律按「可能已创建」
+  处理：落盘标记、阻断自动重试（重启后仍拦），只接受 owner 收编既有 code 或重新显式确认创建。
 - **不承诺全自动**：扫码 registerApp 建的应用被官方归为「机器人助手等其他渠道」，
   开权限/发版/设 token 都没有 API 可代办，必须人类在控制台点；向导给精确深链 + 只读探针。
 - **撤销开关无法只读探测**：`revert_option=1` ↔「允许撤销审批中的申请」是推断映射；
@@ -403,13 +412,20 @@ cd ~/work/b && pi     # 工作区 B：直接用（各自机器人凭证写在各
   桥接会把它们接进卡片回调处理器做签名校验/解密。覆盖范围按配置精确如下：
   - **两项都配**：旧版平铺回调走 sha1 签名校验，schema2.0/加密回调走 sha256 签名校验（加密的再 AES 解密），全覆盖。
   - **只配 verificationToken**：旧版平铺走 sha1；schema2.0 回调 SDK 本身不验签，桥接在包装层
-    补了一道 `header.token === verificationToken` 比对（错/缺即拒）；加密回调解不开自然被拒。也全覆盖。
+    补了一道 `header.token` 与 `verificationToken` 的常量时间比对（`crypto.timingSafeEqual`，错/缺即拒）；加密回调解不开自然被拒。也全覆盖。
   - **只配 encryptKey（已知局限）**：schema2.0/加密回调有 sha256 校验，但**旧版平铺格式仍不校验**——
     它只能由 verificationToken 验，而解密后的旧版回调与平铺格式无法区分、不能一拒了之。
     启动时会打警告点名这一缺口；要全覆盖请两项都配。
-  - **两项都没配**：保持旧行为（两种格式都不校验），启动时打警告：能访问该端口的任何人都可伪造卡片动作（含审批同意/拒绝）。
-  - **残留风险（SDK 1.74 既有行为）**：签名校验不验时间戳新鲜度，合法签名报文可被重放；
-    签名比对用非常量时间的 `===`。介意者改用 WS 通道（`cardActionMode=ws`，不需要这两项）。
+  - **两项都没配**：保持旧行为（两种格式都不校验，也不做新鲜度判定），启动时打警告：能访问该端口的任何人都可伪造卡片动作（含审批同意/拒绝）。
+  - **重放/新鲜度（B4 起包装层覆盖）**：配置了任一凭据时，包装层额外校验时间戳新鲜度——
+    schema2.0 取 `header.create_time`（官方口径微秒级，兼容毫秒/秒数量级），旧版平铺取签名请求头
+    `x-lark-request-timestamp`（秒级）；超过窗口（默认 5 分钟，`cardActionReplayWindowMs` /
+    `FEISHU_CARD_ACTION_REPLAY_WINDOW_MS` 可配）或超前时钟偏差（默认 60s，`cardActionClockSkewMs` /
+    `FEISHU_CARD_ACTION_CLOCK_SKEW_MS` 可配）一律拒绝并留 `feishu.card.webhook.replay_rejected` 日志；
+    配了凭据的 schema2.0 缺 `create_time` fail-closed。包装层的 `header.token` 比对改用
+    `crypto.timingSafeEqual`（先守长度差）。**SDK 内部比对不变**：sha1/sha256 签名比对仍是 SDK 里的
+    非常量时间 `===`（不改 SDK 内部）；窗口内的重放未做 nonce/event_id 去重，介意者改用 WS 通道
+    （`cardActionMode=ws`，不需要这两项）。
 
 ## 常见问题
 

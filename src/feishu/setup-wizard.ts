@@ -50,6 +50,13 @@ export type SetupWizardState = {
   createRequested: boolean;
   path?: "A" | "B";
   approvalCode?: string;
+  /**
+   * B5：Path A 创建 POST 网络超时/无业务码失败（结果未知）的落盘标记（发生时刻 ms）。
+   * 服务端可能已创建定义（API 建的删不掉）而响应没回来：置位后阻断一切自动重试，
+   * 直到 owner 去审批后台确认后 /setup code 交 code（收编），或重新走
+   * /setup create → confirm-create 显式确认全新创建。拿到 code / 显式重建成功后清除。
+   */
+  createUncertainAt?: number;
   tokenSkipped?: boolean;
   createdAt: number;
   updatedAt: number;
@@ -74,6 +81,10 @@ export function normalizeWizardState(raw: unknown): SetupWizardState | undefined
     createRequested: s.createRequested === true,
     path: s.path === "A" || s.path === "B" ? s.path : undefined,
     approvalCode: typeof s.approvalCode === "string" && s.approvalCode.trim() ? s.approvalCode.trim() : undefined,
+    createUncertainAt:
+      typeof s.createUncertainAt === "number" && Number.isFinite(s.createUncertainAt) && s.createUncertainAt > 0
+        ? s.createUncertainAt
+        : undefined,
     tokenSkipped: s.tokenSkipped === true ? true : undefined,
     createdAt,
     updatedAt: typeof s.updatedAt === "number" && Number.isFinite(s.updatedAt) ? s.updatedAt : createdAt,
@@ -162,6 +173,19 @@ export function consoleEventSafeUrl(appId?: string): string {
 
 /** 审批管理后台（开发者模式列表，官方文档精确 URL）；编辑页 path 未验证，只给列表 + 文字引导 */
 export const APPROVAL_ADMIN_LIST_URL = "https://www.feishu.cn/approval/admin/approvalList?devMode=on";
+
+/* ---------------- B5：创建结果未知（ambiguous timeout）判定 ---------------- */
+
+/**
+ * POST /approval/v4/approvals 失败是否「结果未知」：拿不到业务码（网络超时/连接中断/
+ * 响应形状异常）说明请求可能已被服务端处理而响应没回来——定义可能已创建（删不掉）。
+ * 有业务码（code 为数字，如 99991672 缺权限）是服务端明确拒绝，未创建，可按原指引重试。
+ * 官方没有 tenant token 的「按名查定义列表」API（审批概述方法列表只有 create + 按 code get；
+ * search_launchable 仅 user_access_token），无法自动对账，只能 fail-closed 交给 owner 确认。
+ */
+export function isAmbiguousCreateFailure(info: { code?: number }): boolean {
+  return typeof info.code !== "number";
+}
 
 /* ---------------- 权限探针口径（与 setup-doctor 的 anyOf 组一致） ---------------- */
 
