@@ -22,6 +22,7 @@ import type { FeishuBridgeStore } from "./bridge-store.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
 import type { FeishuApprovalService } from "./approval-service.ts";
 import type { FeishuSetupService } from "./setup-service.ts";
+import type { FeishuMeetingService } from "./meeting-service.ts";
 import type { FeishuTransport } from "./transport.ts";
 import type { FeishuMessage } from "./types.ts";
 
@@ -40,6 +41,8 @@ export type FeishuMessageHandlerHooks = {
   approvals?: FeishuApprovalService;
   /** 配置体检服务：/setup 命令跑体检并发汇总卡（仅私聊） */
   setup?: FeishuSetupService;
+  /** 会议机器人服务：/meeting 命令入离会/发言/状态/事件（仅私聊、仅发起人，fail-closed） */
+  meeting?: FeishuMeetingService;
 };
 
 /** 命令处理需要的能力（都是 message-handler 已有的字段，只做透传） */
@@ -327,6 +330,17 @@ export async function handleFeishuCommand(
     const result = await setup.handleCommand(msg, command.wizard);
     if (typeof result === "string") await transport.replyText(msg.messageId, result);
     else await transport.replyCard(msg.messageId, result);
+    return true;
+  }
+
+  if (command.name === "meeting") {
+    const meeting = hooks.meeting;
+    if (!meeting) {
+      await transport.replyText(msg.messageId, "会议机器人未启用（当前运行方式没有挂载会议服务）。");
+      return true;
+    }
+    // 私聊门 + owner 门都在 meeting-service 里 fail-closed（纵深防御，不信任命令侧）
+    await meeting.handleCommand(msg, command.args);
     return true;
   }
 

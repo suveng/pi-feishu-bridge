@@ -266,6 +266,35 @@ Path A 创建成功后若定义探针瞬时失败，**不会重复创建**：确
   创建后撤回仍被拒时，按提示去审批后台「更多设置」勾选兑底。
 - 控制台权限页当前路由是 `/auth`（bundle 实测，旧 `/permission` 已废弃，体检/授权卡已同步修正）。
 
+### 会议机器人（/meeting）
+
+让应用机器人作为独立参会者加入飞书视频会议、旁听会中事件、以机器人身份发言
+（`src/feishu/meeting*.ts`，依据 `docs/meeting-bot-phase0.md` 的 Phase-0 核验：
+open.feishu.cn 官方文档 + `@larksuiteoapi/node-sdk` typed `vc.bot.*` + 一次只读实测）。
+**仅私聊、仅发起人（owner）**，状态落盘 `meeting.pi.json`，daemon 重启后 leave/status 可恢复。
+
+| 命令 | 作用 |
+| --- | --- |
+| `/meeting join <会议号> [密码]` | 机器人加入会议（会议号通常 9 位数字；入会成功返回长 meeting_id） |
+| `/meeting leave` | 机器人离开当前会议 |
+| `/meeting say <文本>` | 以机器人身份在会中发一条文本消息 |
+| `/meeting status` | 机器人会议状态 + 你的活跃会议（`user_active_meeting`，查不到时降级为本地状态） |
+| `/meeting events` | 最近 15 分钟会议事件（入离会/发言/聊天/共享，接口轮询） |
+
+**能力前提（重要）**：飞书「智能体入离会」能力处于**灰度/内测**，且本租户当前**未开通 vc 权限**
+（实测 `vc.bot.userActiveMeeting` 返回 99991672）。需要：
+
+- 应用身份权限 `vc:meeting.bot.join:write`（加入、离开会议）与 `vc:meeting.message:write`（发送会中消息和表情）；
+  用户身份查活跃会议/事件可用 `vc:meeting.meetingevent:read`。开通后需**发布应用版本**才生效。
+- 灰度白名单：开通权限后若仍 `20017 / ErrNotInGray`，需加入早鸟群或联系技术支持申请开通。
+- 会议侧（每场会议，主持人操作）：开启 **AI 总结** → **安全** → 勾选 **允许智能体加入会议**；客户端 ≥7.68。
+
+**fail-closed 口径**：未开通时各命令回「去授权 / 申请开通 / 会议侧开关」指引卡（点名缺的 scope +
+深链 `/app/{appId}/auth?q={scope}&type=scope&token_type=tenant`），**绝不假装成功、不静默重试**；
+非 owner / 群聊 / 身份缺失一律拒绝；已有会议状态或入会在途时绝不并发双入会。
+**不建在不可用能力上**：事件订阅（`vc.bot.*_v1` 已暂缓对三方增量开放）与 realtime WS（文档未公开）
+均不使用，MVP 走「主动入会 + 接口轮询」。申请开通指引与判定表见 `docs/meeting-bot-phase0.md`。
+
 ## Pi 里怎么管理
 
 | 命令                  | 作用                  |
@@ -378,6 +407,7 @@ cd ~/work/b && pi     # 工作区 B：直接用（各自机器人凭证写在各
 | `<工作区>/.pi/feishu/runtime-overrides.json` | 通过私聊 `/config` 保存的运行时配置覆盖 |
 | `<工作区>/.pi/feishu/state.json`  | 飞书会话和 Pi 会话的映射    |
 | `<工作区>/.pi/feishu/schedules.pi.json` | 定时任务定义与上次执行结果 |
+| `<工作区>/.pi/feishu/meeting.pi.json` | 会议机器人状态（当前会议 / owner，重启可恢复） |
 | `<工作区>/.pi/feishu/bridge.json` | 从飞书发起的 Pi 任务路由信息  |
 | `<工作区>/.pi/feishu/debug.log`   | 调试日志              |
 | `<工作区>/.pi/feishu/daemon.log`  | daemon 标准输出日志        |
