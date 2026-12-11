@@ -384,6 +384,21 @@ test("TC-WIZ-09b 私聊门（命令）：群聊发 /setup wizard → handler 拒
   assert.match(replies[0].payload, /私聊/);
 });
 
+test("TC-WIZ-09c 私聊门（命令，service 层纵深防御）：绕过 handler 直接给 service 发群聊命令 → 拒绝，零写请求", async () => {
+  const f = await atPhase3();
+  await run(f, "/setup create");
+  f.apiCalls.length = 0;
+  // 不经过 message-handler 的私聊门，直接打到 service：gateCommand 必须自己拦住（fail-closed）
+  const rejected = await f.service.handleCommand(msg("/setup confirm-create", OWNER, "group"), { kind: "confirm-create" });
+  assert.equal(typeof rejected, "string");
+  assert.match(rejected as string, /私聊/);
+  assert.equal(createPosts(f).length, 0, "群聊命令绝不触发创建");
+  assert.equal(readJson<any>(f.configPath, {}).learnApproval, undefined, "群聊命令绝不写配置");
+  const wizard = await f.service.handleCommand(msg("/setup wizard", OWNER, "group"), { kind: "wizard" });
+  assert.equal(typeof wizard, "string");
+  assert.match(wizard as string, /私聊/);
+});
+
 /* ---------------- 命令 / 按钮等价 ---------------- */
 
 test("TC-WIZ-10 按钮与命令等价：done/create/confirm/skip 走同一套状态机", async () => {
