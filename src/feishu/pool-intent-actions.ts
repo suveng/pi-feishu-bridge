@@ -206,8 +206,9 @@ export async function handleCollectionSetCard({ action, transport, cwd }: CardIn
     taskRef: created.id,
     collection: payload.collection,
     operatorOpenId: action.operatorOpenId,
-    // 群聊里点的卡片不拉全体成员（与自然语言登记卡同口径）
-    includeEveryone: cardValue?.session !== "group",
+    // 2026-12-11 黄智样：「/set 建群要拉所有人并且设置一个管理员，和其他建群动作一样」
+    // 旧口径是群里点的卡片不拉全体（session=group 时 includeEveryone=false），导致群里只有操作人一个；
+    // 现在一律拉应用可见范围的全体成员，与版本集建群同口径。
   });
   const lines = [`已把草稿加入任务集「${payload.collection}」：${created.id}`];
   if (!draft) lines.push("（草稿已过期或被删，正文未带上，只有卡片里的一句话说明）");
@@ -255,8 +256,7 @@ export async function handleNlNewCard({ action, transport, cwd }: CardInput): Pr
       taskRef: created.id,
       collection: intent.collection,
       operatorOpenId: action.operatorOpenId,
-      // 群聊里点的卡片不拉全体成员：私聊默认拉全公司（用户就是在这个场景下要求的）
-      includeEveryone: nlValue?.session !== "group",
+      // 与 /set 卡同口径（2026-12-11 黄智样）：无论在哪里点，建群都拉全体可见成员
     });
     lines.push(...assigned.lines);
   } else if (intent.version.trim()) {

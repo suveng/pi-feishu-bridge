@@ -82,6 +82,25 @@ export function buildCollectionAnnouncementText(
 // 注意：本仓 tsconfig 的 strict=false，不能用布尔判别式联合（窄化不生效），一律用可选字段
 export type GroupProvisionResult = { ok: boolean; chatId?: string; error?: string };
 
+/**
+ * 把飞书 API 抛出的错误拆成「业务码 + 人看的文案 + 处置建议」。
+ *
+ * 为什么必须拆：axios 的 `error.message` 只有 `Request failed with status code 400`，
+ * 真正原因（如 99991672「应用未开通权限」）在 `error.response.data` 里。
+ * 2026-12-11 黄智样报「/代码建群没管理员」，日志只有 400，白查了半小时。
+ */
+export function describeApiError(error: unknown): { code?: number; text: string; hint?: string } {
+  const resp = (error as { response?: { data?: { code?: unknown; msg?: unknown } } })?.response?.data;
+  const code = typeof resp?.code === "number" ? resp.code : undefined;
+  const msg = resp?.msg ? String(resp.msg) : error instanceof Error ? error.message : String(error);
+  const text = code === undefined ? msg : `${msg}（code=${code}）`;
+  // 权限类错误给出可执行的一句话：谁去哪个后台开哪个权限
+  const hint = /99991672|im:chat\.managers|im:chat(?![a-z.])/.test(text)
+    ? "（应用缺群管理权限：去飞书开发者后台给应用开通 im:chat 或 im:chat.managers:write_only，再发布一个应用版本）"
+    : undefined;
+  return { code, text: hint ? `${text}${hint}` : text, hint };
+}
+
 /** 建一个需求群；memberOpenIds 为空时只拉机器人自己，不会因为成员权限失败 */
 export async function createRequirementGroup(
   transport: FeishuTransport,
@@ -117,13 +136,13 @@ export async function createRequirementGroup(
     });
     return { ok: true, chatId };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    debugLog("feishu.group.create_throw", { name: input.name, attempt, message });
+    const info = describeApiError(err);
+    debugLog("feishu.group.create_throw", { name: input.name, attempt, code: info.code, text: info.text });
     if (attempt < 2) continue;
-    const hint = /230002|no permission|Forbidden/i.test(message)
+    const hint = /230002|no permission|Forbidden|99991672/i.test(info.text)
       ? "（需要在开发者后台给应用开通 im:chat.create 与 im:chat.members:write_only 并发布版本）"
       : "";
-    return { ok: false, error: `建群失败：${message}${hint}` };
+    return { ok: false, error: `建群失败：${info.text}${hint}` };
   }
   }
   return { ok: false, error: "建群失败：未执行" };
@@ -175,10 +194,10 @@ export async function addGroupMembers(
     });
     return { ok: true };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
+    const info = describeApiError(err);
     // 232024=用户不在应用可见范围；230002=机器人不在群；缺 im:chat.members:write_only 也会落到这里
-    debugLog("feishu.group.add_members_failed", { chatId, count: ids.length, error });
-    return { ok: false, error: `群补人失败：${error}` };
+    debugLog("feishu.group.add_members_failed", { chatId, count: ids.length, ...info });
+    return { ok: false, error: `群补人失败：${info.text}` };
   }
 }
 
@@ -204,10 +223,10 @@ export async function setGroupManagers(
     });
     return { ok: true };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
+    const info = describeApiError(err);
     // 232038=操作者不是群主；缺 im:chat / im:chat.managers:write_only 也会落到这里
-    debugLog("feishu.group.set_managers_failed", { chatId, count: ids.length, error });
-    return { ok: false, error: `设置群管理员失败：${error}` };
+    debugLog("feishu.group.set_managers_failed", { chatId, count: ids.length, ...info });
+    return { ok: false, error: `设置群管理员失败：${info.text}` };
   }
 }
 
