@@ -38,6 +38,7 @@ export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
   { command: "workspace", zh: "切换工作区（后接绝对路径）", en: "Switch workspace (absolute path)" },
   { command: "status", zh: "查看会话状态", en: "Show session status" },
   { command: "stop", zh: "停止当前生成", en: "Stop the current reply" },
+  { command: "compact", zh: "压缩会话上下文（历史保留，可附压缩重点；仅私聊）", en: "Compact session context (history kept, optional focus; DM only)" },
   { command: "config", zh: "查看或修改运行时配置（仅私聊）", en: "View or update runtime config (private chat only)" },
   { command: "commands", zh: "显示全部命令", en: "List all commands" },
   { command: "restart", zh: "重启桥接进程并加载最新代码（保留会话上下文）", en: "Restart the bridge and reload code (session kept)" },
