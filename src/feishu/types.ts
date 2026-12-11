@@ -36,6 +36,12 @@ export type FeishuConfig = {
    * 写死比按群名翻更稳：按名翻需要 im:chat:readonly 权限，且改群名就失效。
    */
   releaseAnnounceChatId?: string;
+  /**
+   * 开发通知群的自定义机器人 webhook：版本审查结论汇总的唯一出口（2026-12-11 定）。
+   * 为什么不发群消息：桥接机器人不在开发通知群里（列群「开发」「通知」全 0 命中），
+   * 而那个群已有打包通知用的 webhook，复用即零配置。代价：只能发纯文本，没有卡片与按钮。
+   */
+  devNotifyWebhook?: string;
   reactEmoji?: string;
   autoStart?: boolean;
   /** Long-task notice threshold in seconds (0 disables). */

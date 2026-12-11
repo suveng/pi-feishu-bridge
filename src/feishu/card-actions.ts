@@ -45,6 +45,7 @@ import {
 } from "./release-cards.ts";
 import { completeVersion, formatCompleteReply } from "./release-complete.ts";
 import { parseReviewSelection } from "./release-review.ts";
+import { sendDevNotifyText } from "./dev-notify.ts";
 import { formatReviewSuiteReply, runVersionReview, type ScheduledRouteBinder } from "./release-review-runner.ts";
 import { canCompleteVersion, completionBlockers } from "./release-tasks.ts";
 import { parseStopTaskActionValue } from "./reply-card.ts";
@@ -142,9 +143,13 @@ export function createCardActionHandler(
           return;
         }
         const operatorName = await resolveUserName(action.operatorOpenId ?? "", loadConfig());
+        // 2026-12-11 黄智样定：不再建群，七套结论汇总一条发到【开发通知群】
+        const notifyWebhook = loadConfig()?.devNotifyWebhook?.trim() ?? "";
         await transport.sendText(
           action.chatId ?? "",
-          `已开始 ${selection.kinds.length} 套审查（版本 ${releaseAction.version}，操作人 ${operatorName}）：每套各建一个群并 @所有人 发结论。`,
+          notifyWebhook
+            ? `已开始 ${selection.kinds.length} 套审查（版本 ${releaseAction.version}，操作人 ${operatorName}）：结论汇总后发到【开发通知群】，过程见下方的审查卡片。`
+            : `已开始 ${selection.kinds.length} 套审查（版本 ${releaseAction.version}，操作人 ${operatorName}）：⚠️ 没配开发通知群 webhook，结论只回到这里。`,
         );
         // 卡片回调是同步等 URL 的：先回执，再后台跑，跑完把汇总补一条
         void runVersionReview({
@@ -152,9 +157,10 @@ export function createCardActionHandler(
           poolRoot: root,
           version: releaseAction.version,
           kinds: selection.kinds.map((def) => def.kind),
+          reportChatId: action.chatId ?? "",
           conversations,
           bridgeStore: getBridgeStore?.(),
-          memberOpenIds: action.operatorOpenId ? [action.operatorOpenId] : [],
+          notify: notifyWebhook ? (text) => sendDevNotifyText(notifyWebhook, text) : undefined,
         })
           .then((suite) => transport.sendText(action.chatId ?? "", formatReviewSuiteReply(suite)))
           .catch((error) => {

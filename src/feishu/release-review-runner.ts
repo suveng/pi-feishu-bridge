@@ -1,47 +1,46 @@
 /**
- * 发版审查执行器：为「版本 × 审查口径」建群 → 群里跑一遍对应提示词 → @所有人 发结论。
+ * 发版审查执行器：逐套跑「版本 × 审查口径」的提示词 → 结论汇总成一条发到开发通知群。
  *
- * 四条硬约束（02-设计-4.md §2.5）：
+ * 2026-12-11 黄智样定：**不再建群**。原先每套各建一个群并在群里 @所有人 发结论，
+ * 现在七套结论汇总成一条 webhook 文本发到开发通知群，过程卡片留在发起会话里（谁点的谁看）。
+ *
+ * 四条硬约束（02-设计-4.md §2.5 的口径不变）：
  * - **逐套串行**：七套并发会把同一个工作区的会话挤爆（一条会话同时只跑一轮），而且失败时说不清是谁挂了；
  * - **单套 20 分钟超时**：不设超时，一套卡死会让后面六套永远不开始，用户还以为「在跑」；
- * - **跑不出结论也要 @所有人**：失败沉默比失败更糟，群里必须看到「这套没跑成，原因是 X」；
+ * - **跑不出结论也要进汇总**：失败沉默比失败更糟，汇总里必须写清「这套没跑成，原因是 X」；
  * - **只读**：审查只读知识库与代码，绝不写需求目录。
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { debugLog } from "./debug.ts";
-import {
-  addGroupMembers,
-  createRequirementGroup,
-  renameGroup,
-  resolveVisibleMembers,
-  sendGroupAnnouncement,
-} from "./group-provision.ts";
+import { buildReviewSummaryText } from "./dev-notify.ts";
 import type { ReplyCard } from "./reply-card.ts";
 import { ReplyCard as ReplyCardCtor } from "./reply-card.ts";
-import {
-  buildReviewDoneText,
-  buildReviewIntro,
-  buildReviewMembers,
-  buildReviewPrompt,
-  findReviewKind,
-  reviewGroupName,
-  type ReviewKind,
-} from "./release-review.ts";
-import { readOwners } from "./requirement-pool.ts";
+import { buildReviewPrompt, findReviewKind, type ReviewKind } from "./release-review.ts";
 import { patchReviewGroupState, readReviewGroups } from "./release-review-store.ts";
 import { pendingNeeds, versionTasks, type ReleaseTask } from "./release-tasks.ts";
 import type { ConversationRuntime } from "./runtime.ts";
 import type { FeishuTransport } from "./transport.ts";
 
+/** 一条汇总消息的发送器（生产 = 开发通知群 webhook，单测 = 假函数） */
+export type ReviewNotify = (text: string) => Promise<{ ok: boolean; error?: string }>;
+
 /** 一轮审查跑完后的汇总文案（发起回执与最终汇总都用它，口径只写一处） */
 export function formatReviewSuiteReply(suite: ReviewSuiteResult): string {
   if (suite.error) return suite.error;
-  const lines = [`版本 ${suite.version} 审查已发起（${suite.needs.length} 个待发布需求）：`];
+  const lines = [`版本 ${suite.version} 审查已跑完（${suite.needs.length} 个待发布需求）：`];
   for (const item of suite.results) {
     lines.push(`${item.ok ? "✅" : "⚠️"} ${item.kindName}${item.ok ? "" : `：${item.error ?? "没跑成"}`}`);
   }
-  lines.push("各审查群的结论都已在群里 @所有人 发出。");
+  if (suite.notify) {
+    lines.push(
+      suite.notify.ok
+        ? "汇总已发到【开发通知群】。"
+        : `⚠️ 汇总没发进开发通知群：${suite.notify.error ?? "未知原因"}（上面就是全部结果）`,
+    );
+  } else {
+    lines.push("（本次没有汇总通知出口，上面就是全部结果）");
+  }
   return lines.join("\n");
 }
 
@@ -57,7 +56,7 @@ function workspaceOf(poolRoot: string): string | undefined {
   return poolRoot.replace(/[\\/]知识库[\\/]需求池[\\/]?$/, "");
 }
 
-/** 建群后把会话绑到群路由所需的最小接口（prod 用 bridge store，单测可省） */
+/** 会话绑路由所需的最小接口（prod 用 bridge store，单测可省） */
 export type ScheduledRouteBinder = {
   bindScheduledRoute(key: string, target: { chatId: string; threadMessageId?: string }): void;
 };
@@ -66,10 +65,13 @@ export type ReviewRunResult = {
   kind: ReviewKind | string;
   kindName: string;
   ok: boolean;
+  /** 审查会话落在哪个会话（不建群后 = 发起审查的那个会话） */
   chatId?: string;
   round?: number;
-  /** 这套为什么没跑成（结论里也有一份，这里给调用方做汇总用） */
+  /** 这套为什么没跑成（汇总里也有一份，这里给调用方做二次汇总用） */
   error?: string;
+  /** 模型给出的完整结论（成功才有） */
+  answer?: string;
 };
 
 export type ReviewSuiteResult = {
@@ -78,6 +80,8 @@ export type ReviewSuiteResult = {
   results: ReviewRunResult[];
   /** 一套都没跑（例如版本内没有待发布需求）时给用户的整体说明 */
   error?: string;
+  /** 汇总消息的发送结果（没传 notify 时没有这个字段） */
+  notify?: { ok: boolean; error?: string };
 };
 
 /** 审查会话 key：版本 × 口径 × 轮次，每轮全新会话，避免上一轮上下文污染结论 */
@@ -89,19 +93,22 @@ export function reviewSessionKey(version: string, kind: string, round: number): 
  * 跑一轮审查。
  *
  * @param input.kinds 用户勾选的口径（顺序即执行顺序）
- * @param input.conversations 不传则只建群、发开场白，不跑模型（单测与「桥接没连上 pi」时的降级）
+ * @param input.reportChatId 发起审查的会话：流式卡片与路由都挂在这里（不建群了，没有别的群可用）
+ * @param input.notify 汇总消息出口；不传就只把结论放回 results（单测与「没配 webhook」时）
+ * @param input.conversations 不传则不跑模型（单测与「桥接没连上 pi」时的降级）
  */
 export async function runVersionReview(input: {
   transport: FeishuTransport;
   poolRoot: string;
   version: string;
   kinds: string[];
+  reportChatId: string;
   conversations?: ConversationRuntime;
   bridgeStore?: ScheduledRouteBinder;
-  memberOpenIds?: string[];
+  notify?: ReviewNotify;
   timeoutMs?: number;
   now?: () => Date;
-  /** 关掉卡片（单测用）：默认每套在群里开一张流式卡片 */
+  /** 关掉卡片（单测用）：默认每套在发起会话里开一张流式卡片 */
   useCard?: boolean;
 }): Promise<ReviewSuiteResult> {
   const now = input.now ?? (() => new Date());
@@ -116,26 +123,9 @@ export async function runVersionReview(input: {
     };
   }
 
-  // 成员算一次复用：七套群拉的是同一批人，逐套去查通讯录会白打七次接口
-  const visible = await resolveVisibleMembers(input.transport);
-  const requesterIds = needs.map((task) => readRequester(task.dir)).filter(Boolean);
-  // 阶段责任人（产品/开发/测试）也要进群：R4 要求「与需求群同一套人」，缺了他们审查结论没人认领
-  const ownerIds = needs
-    .flatMap((task) => {
-      const owners = readOwners(task.dir);
-      return [owners.productOpenId, owners.devOpenId, owners.testerOpenId];
-    })
-    .filter((id): id is string => Boolean(id));
-  // 超过上限时少拉人而不是建群失败：开场白里写清楚「有几人没拉进来」
-  const { members: memberList, truncated } = buildReviewMembers({
-    visible,
-    requesters: requesterIds,
-    owners: ownerIds,
-    memberOpenIds: input.memberOpenIds,
-  });
-
   const results: ReviewRunResult[] = [];
   const store = readReviewGroups(input.poolRoot);
+  const chatId = input.reportChatId;
   for (const rawKind of input.kinds) {
     const def = findReviewKind(rawKind);
     if (!def) continue;
@@ -150,7 +140,7 @@ export async function runVersionReview(input: {
           kind: def.kind,
           kindName,
           ok: false,
-          chatId: prev.chat_id,
+          chatId,
           round: prev.rounds,
           error: `上一轮还在跑（开始于 ${prev.started_at}），等它结束或 15 分钟后再试。`,
         });
@@ -159,48 +149,7 @@ export async function runVersionReview(input: {
       debugLog("feishu.release.review_stale", { version: input.version, kind: def.kind, age });
     }
 
-    let chatId = prev?.chat_id;
-    if (chatId) {
-      // 复用原群：群名要对齐当前口径名（人为改过名也能纠回来），成员按当前名单补齐
-      const renamed = await renameGroup(input.transport, chatId, reviewGroupName(input.version, def));
-      const added = memberList.length > 0
-        ? await addGroupMembers(input.transport, chatId, memberList)
-        : { ok: true as const };
-      if (!renamed.ok || !added.ok) {
-        // 名字或成员没对齐就不能往里跑：结论会发进一个「名字对不上、该看的人不在」的群。
-        // 按设计 §2.3 清掉 chat_id，本轮重建一个新群；旧群留着不删，原因写进 last_error 备查。
-        const reason = [renamed.ok ? "" : `改名失败 ${renamed.error ?? ""}`.trim(), added.ok ? "" : `补人失败 ${added.error ?? ""}`.trim()]
-          .filter(Boolean)
-          .join("；");
-        debugLog("feishu.release.review_rebuild_group", { version: input.version, kind: def.kind, chatId, reason });
-        patchReviewGroupState(input.poolRoot, input.version, def.kind, {
-          chat_id: undefined,
-          status: "failed",
-          last_run_at: now().toISOString(),
-          last_error: `原群 ${chatId} 未对齐（${reason}），本轮改为新建群`,
-        });
-        chatId = undefined;
-      }
-    }
-    if (!chatId) {
-      const created = await createRequirementGroup(input.transport, {
-        name: reviewGroupName(input.version, def),
-        memberOpenIds: memberList,
-      });
-      if (!created.ok || !created.chatId) {
-        const error = created.error ?? "建群失败";
-        patchReviewGroupState(input.poolRoot, input.version, def.kind, {
-          rounds: prev?.rounds ?? 0,
-          status: "failed",
-          last_run_at: now().toISOString(),
-          last_error: error,
-        });
-        results.push({ kind: def.kind, kindName, ok: false, error });
-        continue;
-      }
-      chatId = created.chatId;
-    }
-
+    // chat_id 落发起会话：不建群了，这个字段只用来标「这一轮是谁发起的」，下一轮不再复用它建群
     patchReviewGroupState(input.poolRoot, input.version, def.kind, {
       chat_id: chatId,
       rounds: round,
@@ -208,20 +157,6 @@ export async function runVersionReview(input: {
       started_at: now().toISOString(),
       last_error: undefined,
     });
-
-    // 开场白：先把「查什么、查了哪些需求、要什么格式」讲清楚，群里的人不用回来问
-    await sendGroupAnnouncement(
-      input.transport,
-      chatId,
-      buildReviewIntro({
-        version: input.version,
-        kindName,
-        needs,
-        viaCollection: result.viaCollection.length,
-        unassigned: result.unassigned.length,
-        memberTruncated: truncated,
-      }),
-    );
 
     let answer = "";
     let failure: string | undefined;
@@ -239,7 +174,7 @@ export async function runVersionReview(input: {
             input.bridgeStore.bindScheduledRoute(key, { chatId });
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            throw new Error(`审查会话没有绑定到群 ${chatId}：${message}`);
+            throw new Error(`审查会话没有绑定到会话 ${chatId}：${message}`);
           }
         }
         // 会话实际工作区必须就是本池所在的工作区，否则读的是别的仓的代码/知识库
@@ -249,16 +184,6 @@ export async function runVersionReview(input: {
         const expectedRoot = workspaceOf(input.poolRoot);
         const actualRoot = runtime.getWorkspace?.(key);
         if (expectedRoot && actualRoot && actualRoot !== expectedRoot) {
-          await sendGroupAnnouncement(
-            input.transport,
-            chatId,
-            buildReviewDoneText({
-              version: input.version,
-              kindName,
-              ok: false,
-              error: `审查会话跑在 ${actualRoot}，不是 ${expectedRoot}，结论不可信，已中止。`,
-            }),
-          );
           patchReviewGroupState(input.poolRoot, input.version, def.kind, {
             chat_id: chatId,
             rounds: round,
@@ -266,7 +191,14 @@ export async function runVersionReview(input: {
             last_run_at: now().toISOString(),
             last_error: `会话工作区不一致：${actualRoot} ≠ ${expectedRoot}`,
           });
-          results.push({ kind: def.kind, kindName, ok: false, chatId, round, error: "会话工作区不一致" });
+          results.push({
+            kind: def.kind,
+            kindName,
+            ok: false,
+            chatId,
+            round,
+            error: `审查会话跑在 ${actualRoot}，不是 ${expectedRoot}，结论不可信，已中止。`,
+          });
           continue;
         }
         if (input.useCard !== false) {
@@ -304,17 +236,6 @@ export async function runVersionReview(input: {
       }
     }
 
-    // 结语：成功失败都 @所有人，群里必须知道结果（失败沉默比失败更糟）
-    const conclusion = buildReviewDoneText({
-      version: input.version,
-      kindName,
-      ok: !failure,
-      answer,
-      error: failure,
-    });
-    const sent = await sendGroupAnnouncement(input.transport, chatId, conclusion);
-    if (!sent.ok) failure = `${failure ? `${failure}；` : ""}结论也没发出去：${sent.error}`;
-
     patchReviewGroupState(input.poolRoot, input.version, def.kind, {
       chat_id: chatId,
       rounds: round,
@@ -328,18 +249,25 @@ export async function runVersionReview(input: {
       round,
       ok: !failure,
     });
-    results.push({ kind: def.kind, kindName, ok: !failure, chatId, round, error: failure });
+    results.push({ kind: def.kind, kindName, ok: !failure, chatId, round, error: failure, answer });
   }
 
-  return { version: input.version, needs, results };
-}
-
-/** 读需求 manifest 的提出人（建群拉人用）；读不到就当没有 */
-function readRequester(dir: string): string {
-  try {
-    const raw = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as Record<string, unknown>;
-    return typeof raw.requester === "string" ? raw.requester : "";
-  } catch {
-    return "";
+  // 七套跑完统一汇总一条：不再逐套往群里刷消息（2026-12-11 决定）
+  let notify: ReviewSuiteResult["notify"];
+  if (input.notify) {
+    const answers: Record<string, string> = {};
+    for (const item of results) if (item.answer) answers[item.kind] = item.answer;
+    const text = buildReviewSummaryText({
+      version: input.version,
+      needCount: needs.length,
+      results,
+      answers,
+      now: now(),
+    });
+    const sent = await input.notify(text);
+    notify = sent.ok ? { ok: true } : { ok: false, error: sent.error };
+    if (!sent.ok) debugLog("feishu.release.review_notify_failed", { version: input.version, error: sent.error });
   }
+
+  return { version: input.version, needs, results, notify };
 }
