@@ -393,6 +393,9 @@ export function loadBaseConfig(): FeishuConfig | undefined {
     language: cfg.language || DEFAULT_CONFIG.language,
     // 版本完结播报群：不设默认值，缺省时按群名找（见 release-complete.ts）
     releaseAnnounceChatId: cfg.releaseAnnounceChatId,
+    // 开发通知群 webhook：版本审查结论汇总的出口（2026-12-11）。
+    // 这个函数的入参是**显式字段白名单**，不在这里搬一次，config.pi.json 里写了也会被静默丢弃。
+    devNotifyWebhook: typeof cfg.devNotifyWebhook === "string" ? cfg.devNotifyWebhook.trim() || undefined : undefined,
     reactEmoji: cfg.reactEmoji || DEFAULT_CONFIG.reactEmoji,
     autoStart: cfg.autoStart ?? DEFAULT_CONFIG.autoStart,
     parseInteractiveCards: cfg.parseInteractiveCards,

@@ -54,3 +54,16 @@ test("环境变量 FEISHU_VERIFICATION_TOKEN / FEISHU_ENCRYPT_KEY 走 env 分支
     }
   }
 });
+
+// 2026-12-11 踩过的坑：loadBaseConfig 是**显式字段白名单**，新字段不在那里搬一次，
+// config.pi.json 里写了也会被静默丢弃（审查汇总会以为「没配 webhook」而只回到会话）。
+test("TC-F-RELEASE-002-45 config.pi.json 的 devNotifyWebhook 会被读取并去空白", () => {
+  try {
+    const cfg = withConfig({ devNotifyWebhook: " https://open.feishu.cn/open-apis/bot/v2/hook/abc " });
+    assert.equal(cfg?.devNotifyWebhook, "https://open.feishu.cn/open-apis/bot/v2/hook/abc");
+    assert.equal(withConfig({ devNotifyWebhook: "   " })?.devNotifyWebhook, undefined, "空串当未设，不要拿空地址发请求");
+    assert.equal(withConfig({ devNotifyWebhook: 123 })?.devNotifyWebhook, undefined, "非字符串当未设");
+  } finally {
+    setRuntimeSource(PI_SOURCE);
+  }
+});
