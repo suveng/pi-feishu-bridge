@@ -204,6 +204,7 @@ export class PiConversationRuntime implements ConversationRuntime {
     this.state.sessions ||= {};
     this.state.models ||= {};
     this.state.workspaces ||= {};
+    this.state.workspaceHistory ||= {};
     this.loadSettingsDefault();
   }
 
@@ -490,6 +491,36 @@ export class PiConversationRuntime implements ConversationRuntime {
     await next;
   }
 
+  async renameConversation(key: string, titleInput: string | undefined, onReply: (text: string) => Promise<void>) {
+    const title = (titleInput || "").replace(/\s+/g, " ").trim();
+    if (!title) {
+      await onReply("用法：/rename <简短任务名>\n例如：/rename 修复登录鉴权超时");
+      return;
+    }
+    if (this.activeRuns.has(key)) {
+      await onReply("当前还有进行中的处理，请稍等回复完成或先发送 /stop，再重命名会话。");
+      return;
+    }
+
+    const previous = this.previousTurn(key);
+    const next = previous.then(async () => {
+      const hasCached = this.sessions.has(key);
+      const sessionPath = this.state.sessions[key];
+      if (!hasCached && (!sessionPath || !existsSync(sessionPath))) {
+        await onReply("当前还没有活跃的会话记录，请先发送一条消息开始任务后再使用 /rename。");
+        return;
+      }
+      const session = await this.ensureSessionFresh(key);
+      session.setSessionName(title);
+      this.recordSessionFileStat(key, session.sessionFile);
+      await onReply(`已将当前会话重命名为：${title}`);
+    }).catch(async (error) => {
+      await onReply(`Pi error: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    this.queues.set(key, next);
+    await next;
+  }
+
   async listResumeSessions(key: string, scope: ResumeScope, page: number): Promise<ResumeSessionPage> {
     const sessions = await this.getResumeSessions(key, scope);
     const normalizedPage = Math.max(0, Math.floor(page));
@@ -555,7 +586,9 @@ export class PiConversationRuntime implements ConversationRuntime {
       this.sessions.delete(key);
       this.sessionFileStats.delete(key);
       this.state.sessions[key] = sessionPath;
-      this.state.workspaces![key] = sessionInfo.cwd || this.cwd;
+      const resumedWorkspace = sessionInfo.cwd || this.cwd;
+      this.state.workspaces![key] = resumedWorkspace;
+      this.rememberWorkspace(key, resumedWorkspace);
       writeJson(STATE_PATH, this.state);
       this.recordSessionFileStat(key, sessionPath);
       await onReply([
@@ -640,6 +673,21 @@ export class PiConversationRuntime implements ConversationRuntime {
     return this.state.workspaces?.[key] || this.cwd;
   }
 
+  getWorkspaceSummary(key: string) {
+    const current = this.getWorkspace(key);
+    const history = this.state.workspaceHistory?.[key] || [];
+    const recent = Array.from(new Set([current, ...history, this.cwd].filter(Boolean)));
+    return { current, recent };
+  }
+
+  private rememberWorkspace(key: string, workspace: string) {
+    const trimmed = workspace.trim();
+    if (!trimmed) return;
+    this.state.workspaceHistory ||= {};
+    const prev = this.state.workspaceHistory[key] || [];
+    this.state.workspaceHistory[key] = [trimmed, ...prev.filter((item) => item !== trimmed)].slice(0, 8);
+  }
+
   async switchWorkspace(key: string, workspaceInput: string | undefined, onReply: (text: string) => Promise<void>) {
     if (!workspaceInput) {
       const current = this.getWorkspace(key);
@@ -662,6 +710,7 @@ export class PiConversationRuntime implements ConversationRuntime {
       this.sessionFileStats.delete(key);
       delete this.state.sessions[key];
       this.state.workspaces![key] = workspace;
+      this.rememberWorkspace(key, workspace);
       writeJson(STATE_PATH, this.state);
       await onReply(`已切换到工作区：${workspace}\n下一条消息会在这个目录里创建新的 Pi 会话。`);
     }).catch(async (error) => {
@@ -1594,8 +1643,11 @@ function extractMessageText(message: any) {
     .trim();
 }
 
-function summarizeFirstMessage(text: string) {
-  const normalized = (text || "").replace(/\s+/g, " ").trim();
+export function summarizeFirstMessage(text: string) {
+  const stripped = (text || "")
+    .replace(/^\[飞书提出人\][^\r\n]*(?:\r?\n)+/, "")
+    .replace(/^\[飞书提出人\][^\r\n]*$/, "");
+  const normalized = stripped.replace(/\s+/g, " ").trim();
   if (!normalized) return "未命名会话";
   return normalized.length > 36 ? `${normalized.slice(0, 35)}...` : normalized;
 }

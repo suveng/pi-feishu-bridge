@@ -1,6 +1,6 @@
 import { processAttachments } from "./attachment-processor.ts";
 import type { FeishuImageInput } from "./attachments.ts";
-import { buildDeliveryCard, buildModelCard, buildResumeCard, buildThinkingCard } from "./cards.ts";
+import { buildDeliveryCard, buildModelCard, buildResumeCard, buildThinkingCard, buildWorkspaceCard } from "./cards.ts";
 import type { ConversationRuntime } from "./runtime.ts";
 import { claimFeishuMessage, markFeishuMessage } from "./dedupe-store.ts";
 import { debugLog } from "./debug.ts";
@@ -305,6 +305,17 @@ export class FeishuMessageHandler {
       return true;
     }
 
+    if (command.name === "rename") {
+      if (!this.conversations.renameConversation) {
+        await transport.replyText(msg.messageId, "当前运行时不支持重命名会话。");
+        return true;
+      }
+      await this.conversations.renameConversation(key, command.title, async (reply) => {
+        await transport.replyText(msg.messageId, reply);
+      });
+      return true;
+    }
+
     if (command.name === "stop") {
       await this.conversations.stopConversation(key, async (reply) => {
         await transport.replyText(msg.messageId, reply);
@@ -313,6 +324,11 @@ export class FeishuMessageHandler {
     }
 
     if (command.name === "workspace") {
+      if (!command.path && this.conversations.getWorkspaceSummary) {
+        const summary = this.conversations.getWorkspaceSummary(key);
+        await transport.replyCard(msg.messageId, buildWorkspaceCard(key, summary));
+        return true;
+      }
       await this.conversations.switchWorkspace(key, command.path, async (reply) => {
         await transport.replyText(msg.messageId, reply);
       });

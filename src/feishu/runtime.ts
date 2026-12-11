@@ -19,6 +19,11 @@ export type RuntimeModel = {
 };
 
 /** 会话运行状态（/status 命令使用）。 */
+export type WorkspaceSummary = {
+  current: string;
+  recent: string[];
+};
+
 export type ConversationStatus = {
   cwd: string;
   hasActiveRun: boolean;
@@ -86,6 +91,8 @@ export interface ConversationRuntime {
 
   newConversation(key: string, onReply: (text: string) => Promise<void>): Promise<void>;
 
+  renameConversation?(key: string, title: string | undefined, onReply: (text: string) => Promise<void>): Promise<void>;
+
   listResumeSessions(key: string, scope: ResumeScope, page: number): Promise<ResumeSessionPage>;
 
   /**
@@ -101,6 +108,8 @@ export interface ConversationRuntime {
   getWorkspace(key: string): string;
 
   switchWorkspace(key: string, workspaceInput: string | undefined, onReply: (text: string) => Promise<void>): Promise<void>;
+
+  getWorkspaceSummary?(key: string): WorkspaceSummary;
 
   getAvailableModels(): Promise<RuntimeModel[]>;
 

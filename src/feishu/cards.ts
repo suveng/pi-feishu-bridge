@@ -1,5 +1,5 @@
 import { type ThinkingStatus } from "./thinking.ts";
-import type { RuntimeModel } from "./runtime.ts";
+import type { RuntimeModel, WorkspaceSummary } from "./runtime.ts";
 
 export function modelLabel(model: RuntimeModel | undefined) {
   if (!model) return "未选择";
@@ -205,7 +205,7 @@ export function buildResumeCard(data: ResumeSessionPage) {
 
   for (const item of data.items) {
     const lines = [
-      `**${escapeMarkdown(item.title)}**${item.isCurrent ? " `当前使用中`" : ""}`,
+      `**${escapeMarkdown(item.title)}**${item.isCurrent ? " （当前使用中）" : ""}`,
       escapeMarkdown(item.subtitle),
       `更新时间：${escapeMarkdown(item.modifiedLabel)}`,
     ];
@@ -334,6 +334,60 @@ function buildResumeScopeButton(key: string, scope: ResumeScope, active: boolean
 
 function escapeMarkdown(text: string) {
   return text.replace(/[`*_~]/g, "\\$&");
+}
+
+export function buildWorkspaceCard(key: string, summary: WorkspaceSummary) {
+  const candidates = Array.from(new Set([summary.current, ...summary.recent].filter(Boolean)));
+  const elements: any[] = [
+    {
+      tag: "markdown",
+      content: [
+        `当前工作区：\`${escapeMarkdown(summary.current)}\``,
+        "点击下方书签按钮可一键切换工作区；如需切换到新目录，发送 `/workspace <绝对路径>`。",
+      ].join("\n"),
+    },
+  ];
+
+  for (const workspace of candidates) {
+    const isCurrent = workspace === summary.current;
+    elements.push({
+      tag: "action",
+      actions: [
+        {
+          tag: "button",
+          text: {
+            tag: "plain_text",
+            content: `${isCurrent ? "当前 " : ""}${workspace}`,
+          },
+          type: isCurrent ? "primary" : "default",
+          value: {
+            action: "pi_feishu_workspace_select",
+            key,
+            workspace,
+          },
+        },
+      ],
+    });
+  }
+
+  return {
+    config: sharedCardConfig(),
+    header: {
+      template: "blue",
+      title: { tag: "plain_text", content: "切换工作区" },
+    },
+    elements,
+  };
+}
+
+export function parseWorkspaceSelectActionValue(value: unknown): { key: string; workspace: string } | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as any;
+  if (raw.action !== "pi_feishu_workspace_select") return undefined;
+  if (typeof raw.key !== "string" || typeof raw.workspace !== "string") return undefined;
+  const workspace = raw.workspace.trim();
+  if (!workspace) return undefined;
+  return { key: raw.key, workspace };
 }
 
 export function sharedCardConfig() {

@@ -9,11 +9,13 @@ import {
   buildModelCard,
   buildResumeCard,
   buildThinkingCard,
+  buildWorkspaceCard,
   parseDeliveryActionValue,
   parseModelActionValue,
   parseResumePageActionValue,
   parseResumeSelectActionValue,
   parseThinkingActionValue,
+  parseWorkspaceSelectActionValue,
 } from "./cards.ts";
 import { debugLog } from "./debug.ts";
 import { loadConfig } from "./config.ts";
@@ -390,6 +392,17 @@ export function createCardActionHandler(
       }
       // 原地刷新同一张卡片，让当前值立刻可见
       return buildDeliveryCard(loadConfig()?.messageDelivery);
+    }
+
+    const selectedWorkspace = parseWorkspaceSelectActionValue(action.value);
+    if (selectedWorkspace) {
+      await conversations.switchWorkspace(selectedWorkspace.key, selectedWorkspace.workspace, async (reply) => {
+        await transport?.replyText(action.messageId, reply);
+      });
+      if (conversations.getWorkspaceSummary) {
+        return buildWorkspaceCard(selectedWorkspace.key, conversations.getWorkspaceSummary(selectedWorkspace.key));
+      }
+      return;
     }
 
     const selected = parseModelActionValue(action.value);
