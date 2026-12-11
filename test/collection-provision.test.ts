@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyCollectionAssignment } from "../src/feishu/collection-provision.ts";
 import { handleCollectionSetCard, handleDraftAddCard, handleNlNewCard } from "../src/feishu/pool-intent-actions.ts";
+import { handlePoolCardCallback } from "../src/feishu/pool-panel-callbacks.ts";
 import type { FeishuTransport } from "../src/feishu/transport.ts";
 
 type Call = { url: string; method: string; data?: unknown };
@@ -383,4 +384,49 @@ test("TC-POOL-172 /set 卡片：草稿→建任务→归集建群→删草稿；
   const manifest = readManifest(join(pool, "规划中", plannedDirs[0]));
   assert.equal(manifest.collection, "v1.3.7");
   assert.match(readFileSync(join(pool, "规划中", plannedDirs[0], "01-需求.md"), "utf8"), /列表滚动不该出声/);
+});
+
+test("TC-POOL-197 真实回调丢了顶层 value（只有 name=set_submit）也照样建任务并建群", async () => {
+  // 2026-12-11 事故现场复现：飞书回调 { name: "set_submit", form_value: {...} }、value 为空，
+  // 分派认不出 op 就把整次提交丢了（用户点「确认加入任务集」毫无反应）。
+  // 断言：走 handlePoolCardCallback 全链路，仍然建出任务、把群建出来、把草稿删掉。
+  const { root, pool } = makeWorkspace();
+  mkdirSync(join(root, ".pi", "feishu"), { recursive: true });
+  const draftFile = join(root, ".pi", "feishu", "pool-draft.json");
+  writeFileSync(draftFile, JSON.stringify({ title: "历史音效", desc: "关掉滑动音效", doc: "正文：不该出声" }), "utf8");
+
+  const calls: Call[] = [];
+  const sent: string[] = [];
+  const transport = {
+    ...makeTransport(calls),
+    sendText: async (_chatId: string, text: string) => {
+      sent.push(text);
+      return { ok: true };
+    },
+  } as unknown as FeishuTransport;
+
+  // cwd 解析走 process.cwd()（卡片 value 已丢），所以切到临时工作区；finally 切回来避免影响后手用例
+  const prevCwd = process.cwd();
+  process.chdir(root);
+  try {
+    await handlePoolCardCallback({
+      transport,
+      action: {
+        chatId: "oc_chat",
+        operatorOpenId: "ou_operator",
+        name: "set_submit",
+        formValue: { set_desc: "关掉滑动音效", set_collection: "v1.3.7" },
+      } as never,
+    });
+  } finally {
+    process.chdir(prevCwd);
+  }
+
+  const text = sent.join("\n");
+  assert.ok(text.includes("已把草稿加入任务集「v1.3.7」"), text);
+  assert.equal(chatCreates(calls).length, 1, "没有群就要建群");
+  assert.equal(existsSync(draftFile), false);
+  const planned = readdirSync(join(pool, "规划中"));
+  assert.equal(planned.length, 1, planned.join(","));
+  assert.equal(readManifest(join(pool, "规划中", planned[0])).collection, "v1.3.7");
 });

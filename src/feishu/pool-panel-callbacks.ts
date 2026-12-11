@@ -15,7 +15,7 @@ import { parsePoolPanelActionValue, parsePoolPushActionValue } from "./pool-card
 import { handlePoolPanelAction, renderCollectionsPage, renderPoolPanel, renderTaskListPanel } from "./pool-panel-actions.ts";
 import { collectionMembers, createPlannedTask, poolRootOf, promoteToVersion } from "./requirement-pool.ts";
 import { applyCollectionAssignment, applyCollectionDelete } from "./collection-provision.ts";
-import { handleCollectionSetCard, handleDraftAddCard, handleNlNewCard } from "./pool-intent-actions.ts";
+import { handleCollectionSetCard, handleDraftAddCard, handleNlNewCard, withInferredSubmitOp } from "./pool-intent-actions.ts";
 import { provisionGroupsFor } from "./provision-groups.ts";
 import { isVersionClosed, matchExistingVersion } from "./versions.ts";
 import { syncFeedbackToPool } from "./feedback-intake.ts";
@@ -94,7 +94,9 @@ export async function handlePoolCardCallback(input: {
   action: FeishuCardAction;
   transport: FeishuTransport | undefined;
 }): Promise<Record<string, unknown> | undefined | false> {
-  const { action, transport } = input;
+  const { transport } = input;
+  // 表单提交卡片的顶层 value 可能被飞书丢弃（2026-12-11：/set 点确认无反应），按按钮 name 兑底认回 op
+  const action = withInferredSubmitOp(input.action);
   const rawValue = (action.value ?? {}) as Record<string, unknown>;
   const poolPushRaw = action.formValue ?? action.value;
   // 先判断「这是不是池卡片」：不是就立刻交回去，别把别的卡片吞掉

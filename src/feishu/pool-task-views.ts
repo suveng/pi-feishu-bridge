@@ -6,7 +6,7 @@
  * 视图测试只需要造数据对象，两边互不牵连。
  */
 import { relative } from "node:path";
-import { allStageTasksIncludingReleased, PLANNING_STAGE_DIR } from "./requirement-pool.ts";
+import { allStageTasks, allStageTasksIncludingReleased, PLANNING_STAGE_DIR } from "./requirement-pool.ts";
 import { readTaskDetail, readTaskTrash } from "./pool-task-crud.ts";
 import type { PoolPanelView, PoolPanelViewItem } from "./pool-panel-types.ts";
 import { taskRowButtons } from "./pool-panel-types.ts";
@@ -102,7 +102,8 @@ export function buildTaskDetailView(
 export const COLLECTION_PAGE_SIZE = 5;
 
 /**
- * 集内任务明细：含已推进的任务（集是跨阶段的分组）；规划中任务行内给推进/删除，已推进只给详情。
+ * 集内任务明细：只列进行中的任务（跨阶段），已发生产的不列（2026-12-11 黄智样要求）；
+ * 规划中任务行内给推进/删除，已推进只给详情。要看上线任务走版本页的版本清单。
  *
  * @param offset 分页起点（0 起）；越界会被夹回最后一页，客户端传什么都不会出现空页
  */
@@ -111,9 +112,15 @@ export function buildCollectionDetailView(
   name: string,
   offset = 0,
 ): { view: PoolPanelView } {
-  const tasks = allStageTasksIncludingReleased(poolRoot).filter((task) => task.collection === name);
+  // 2026-12-11 黄智样要求：集内明细只看进行中的任务，已发生产的不列（要看上线任务走版本清单）。
+  // 删集确认（buildCollectionDeleteConfirmView）仍用含已发生产的清单 —— 那个判据不能少算。
+  const tasks = allStageTasks(poolRoot).filter((task) => task.collection === name);
   if (tasks.length === 0) {
-    return { view: { title: `任务集 · ${name}（0 条）`, content: `任务集「${name}」下没有任务。` } };
+    const released = allStageTasksIncludingReleased(poolRoot).filter((task) => task.collection === name).length;
+    const content = released > 0
+      ? `任务集「${name}」下的 ${released} 条任务都已发生产，不再列在这里（到版本页的版本清单里看）。`
+      : `任务集「${name}」下没有任务。`;
+    return { view: { title: `任务集 · ${name}（0 条进行中）`, content } };
   }
   const totalPages = Math.max(1, Math.ceil(tasks.length / COLLECTION_PAGE_SIZE));
   // 起点夹回合法范围：非整数/负数/超出末页都落到最近的一页，避免空白页让人以为集空了
@@ -145,7 +152,7 @@ export function buildCollectionDetailView(
     }
     if (buttons.length > 0) items.push({ kind: "buttons", buttons });
   }
-  return { view: { title: `任务集 · ${name}（${tasks.length} 条）`, content: "", items } };
+  return { view: { title: `任务集 · ${name}（${tasks.length} 条进行中）`, content: "", items } };
 }
 
 /** 回收站清单：每行一个「恢复」按钮（回收站只增不改，不做分页，超过 20 条只列最近的） */

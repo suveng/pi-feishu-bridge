@@ -178,11 +178,20 @@ test("TC-POOL-185 删集确认卡按「含已发生产」的成员数判断：�
   assert.match(built.view?.content ?? "", /2/, "成员数要算上已发生产");
 });
 
-test("TC-POOL-186 集详情页把已发生产成员也列出来（原来显示 0 条）", () => {
+test("TC-POOL-186 集详情页不列已发生产成员（2026-12-11 黄智样要求），空态把原因写清楚", () => {
   const { pool } = makeWorkspace([{ name: "v1.3.6", created_at: "2026-12-02T01:35:56.000Z", state: "活跃" }]);
   addTask(pool, "已发生产", { id: "R-20261201-a", name: "甲", collection: "v1.3.6", version: "v1.3.6", stage: "已发生产" });
   const { view } = buildCollectionDetailView(pool, "v1.3.6");
-  assert.match(view.title, /1 条/);
-  const firstText = String((view.items?.[0] as { text?: string } | undefined)?.text ?? "");
-  assert.match(firstText, /R-20261201-a/);
+  // 只有已发生产成员时：标题说是 0 条进行中，正文告诉用户它们去哪了，不能只说「没有任务」
+  assert.match(view.title, /0 条进行中/);
+  assert.match(String(view.content), /1 条任务都已发生产/);
+
+  // 混一条进行中的：只列进行中的，已发生产的不出现在清单里
+  addTask(pool, "测试中", { id: "R-20261201-b", name: "乙", collection: "v1.3.6", stage: "测试中" });
+  const mixed = buildCollectionDetailView(pool, "v1.3.6").view;
+  assert.match(mixed.title, /1 条进行中/);
+  const texts = (mixed.items ?? []).map((item) => String((item as { text?: string }).text ?? "")).join("\n");
+  assert.match(texts, /R-20261201-b/);
+  assert.doesNotMatch(texts, /R-20261201-a/);
+  assert.match(texts, /R-20261201-b/);
 });

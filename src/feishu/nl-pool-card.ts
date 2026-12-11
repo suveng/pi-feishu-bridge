@@ -125,7 +125,8 @@ export function buildPoolIntentCard(intent: PoolIntent, ctx: PoolIntentCardConte
             type: "primary",
             action_type: "form_submit",
             // sessionKind 与 cwd 跟着卡片走：群聊里点的卡片不该拉全公司；
-            // 回调里也拿不到会话 key，只能靠卡片自带的工作区根找需求池
+            // 回调里也拿不到会话 key，只能靠卡片自带的工作区根找需求池。
+            // 这张是 1.0 卡（顶层 elements），顶层 value 不会被丢，不需要 behaviors（2026-12-11 核实）
             value: { op: "nl-new", session: ctx.sessionKind, cwd: ctx.cwd },
           },
         ],

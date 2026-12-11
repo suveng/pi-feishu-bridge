@@ -259,7 +259,10 @@ export function buildDraftIntakeCard(
               type: "primary",
               action_type: "form_submit",
               form_action_type: "submit",
+              // 2.0 卡片必须把回传值写进 behaviors：顶层 value 会被飞书整块丢弃，
+              // 回调只剩 name，整次提交被静默丢弃（用户看到「点了没反应」，2026-12-11 实测）
               value: { op: "draft-add" },
+              behaviors: [{ type: "callback", value: { op: "draft-add" } }],
             },
           ],
         },
@@ -371,7 +374,9 @@ export function buildCollectionIntakeCard(
               type: "primary",
               action_type: "form_submit",
               form_action_type: "submit",
+              // 与草稿入池卡同一个坑：2.0 卡的回传值必须写在 behaviors 里，否则点击无反应
               value: { op: "draft-set", cwd: ctx.cwd, session: ctx.session },
+              behaviors: [{ type: "callback", value: { op: "draft-set", cwd: ctx.cwd, session: ctx.session } }],
             },
           ],
         },

@@ -30,6 +30,30 @@ type CardInput = {
   cwd?: string;
 };
 
+/**
+ * 2.0 卡片表单提交按钮 → 回传 op 的第二道防线。
+ *
+ * 2026-12-11 实测（黄智样点 /set 卡「确认加入任务集」无反应）：schema 2.0 的 form 提交按钮
+ * 顶层 `value` 会被飞书整块丢弃，回调只剩 `action.name` 与 form_value，op 认不出来 →
+ * 整次提交被静默丢弃。第一道修法是按钮把回传值写进 `behaviors`；这里再按按钮 name 兑底一次，
+ * 万一某些客户端仍丢 behaviors，回调也能按 name 认回是哪个表单。
+ */
+const SUBMIT_BUTTON_OPS: Record<string, string> = {
+  draft_submit: "draft-add",
+  set_submit: "draft-set",
+  // nl 卡是 1.0 卡，顶层 value 不会丢；这条只是保险，不依赖卡片版本
+  nl_submit: "nl-new",
+};
+
+export function withInferredSubmitOp(action: FeishuCardAction): FeishuCardAction {
+  const raw = (action.value ?? {}) as Record<string, unknown>;
+  if (typeof raw.op === "string" && raw.op) return action;
+  const inferred = SUBMIT_BUTTON_OPS[action.name ?? ""];
+  if (!inferred) return action;
+  debugLog("feishu.pool.submit_op_inferred", { name: action.name, op: inferred });
+  return { ...action, value: { ...raw, op: inferred } };
+}
+
 /** 草稿入池卡片（/pool-add）：读草稿 → 建任务 → 删草稿 → 选了集就归集建群 */
 export async function handleDraftAddCard({ action, transport, cwd }: CardInput): Promise<void> {
   if (!transport) {

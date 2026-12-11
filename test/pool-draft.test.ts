@@ -27,6 +27,8 @@ import {
   parseCollectionIntakeValue,
   parseDraftIntakeValue,
 } from "../src/feishu/pool-cards.ts";
+import { buildPoolIntentCard } from "../src/feishu/nl-pool-card.ts";
+import { withInferredSubmitOp } from "../src/feishu/pool-intent-actions.ts";
 
 /** 造一个只含 `知识库/需求池` 的工作区 */
 function makeWorkspace(): string {
@@ -264,4 +266,43 @@ test("TC-POOL-173 /set 解析：命令最短、集名可带；卡片把草稿的
     { desc: "包一层", collection: "a" },
   );
   assert.equal(parseCollectionIntakeValue({ op: "draft-add" }, {}), undefined);
+});
+
+test("TC-POOL-196 表单提交按钮把回传值写进 behaviors，顶层 value 丢了也能按按钮 name 认回 op", () => {
+  // 2026-12-11 黄智样点 `/set` 卡的「确认加入任务集」没反应：飞书回调 name=set_submit、有 form_value，
+  // 但 value 整个为空（2.0 卡片顶层 value 会被丢弃），分派认不出 op 就静默丢掉了整次提交。
+  // 两道防线一起断言：①按钮 behaviors 带 op；②万一 behaviors 也丢，handler 能按 name 反推。
+  const draft = buildDraftIntakeCard({ title: "草稿", desc: "一句话" }, false, "2026-12-01T00:00:00.000Z") as any;
+  const draftButton = draft.body.elements.find((e: any) => e.tag === "form").elements.find((e: any) => e.tag === "button");
+  assert.equal(draftButton.name, "draft_submit");
+  assert.deepEqual(draftButton.behaviors, [{ type: "callback", value: { op: "draft-add" } }]);
+
+  const setCard = buildCollectionIntakeCard(
+    { title: "草稿", desc: "一句话", collection: "v1.3.6" },
+    { collections: [{ name: "v1.3.6" }], cwd: "/tmp/ws", session: "p2p" },
+  ) as any;
+  const setButton = setCard.body.elements.find((e: any) => e.tag === "form").elements.find((e: any) => e.name === "set_submit");
+  assert.deepEqual(setButton.behaviors, [
+    { type: "callback", value: { op: "draft-set", cwd: "/tmp/ws", session: "p2p" } },
+  ]);
+
+  const nlCard = buildPoolIntentCard(
+    { kind: "new", desc: "一句话", doc: "正文", wantGroup: true } as never,
+    { collections: [], cwd: "/tmp/ws", sessionKind: "p2p" } as never,
+  ) as any;
+  // 这张是 1.0 卡（顶层 elements）：顶层 value 不会丢，别画蛇添足加 behaviors
+  const nlButton = nlCard.elements.find((e: any) => e.tag === "form").elements.find((e: any) => e.name === "nl_submit");
+  assert.equal(nlButton.behaviors, undefined);
+  assert.deepEqual(nlButton.value, { op: "nl-new", session: "p2p", cwd: "/tmp/ws" });
+
+  // 兜底：value 整个缺失时按按钮 name 反推（三个表单按钮都覆盖）
+  const empty = { chatId: "oc_chat", name: "set_submit" } as never;
+  assert.equal((withInferredSubmitOp(empty).value as { op: string }).op, "draft-set");
+  assert.equal((withInferredSubmitOp({ chatId: "oc", name: "draft_submit" } as never).value as { op: string }).op, "draft-add");
+  assert.equal((withInferredSubmitOp({ chatId: "oc", name: "nl_submit" } as never).value as { op: string }).op, "nl-new");
+  // 已有 op 不被覆盖；非表单按钮（面板按钮等）保持原样，不能凭空造出 op
+  const keep = withInferredSubmitOp({ chatId: "oc", name: "set_submit", value: { op: "panel", page: "tasks" } } as never);
+  assert.equal((keep.value as { op: string }).op, "panel");
+  const other = withInferredSubmitOp({ chatId: "oc", name: "noop_button" } as never);
+  assert.equal(other.value, undefined);
 });
