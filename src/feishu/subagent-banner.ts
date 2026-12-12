@@ -29,9 +29,26 @@ const TASK_CHARS = 18;
 export class SubagentBanner {
   private readonly runs = new Map<string, SubagentRun>();
   private readonly maxChars: number;
+  /** 后台委派真正跑完时回调（key = 登记时的工具调用 id），用于让清单同步定格 */
+  private readonly onSettled?: (key: string, agent: string) => void;
 
-  constructor(maxChars: number = DEFAULT_MAX_CHARS) {
+  constructor(
+    maxChars: number = DEFAULT_MAX_CHARS,
+    hooks: { onSettled?: (key: string, agent: string) => void } = {},
+  ) {
     this.maxChars = maxChars;
+    this.onSettled = hooks.onSettled;
+  }
+
+  /** 这个工具调用是不是「已经返回但人还在跑」的后台委派 */
+  isBackground(toolCallId: string): boolean {
+    if (!toolCallId) return false;
+    const own = this.runs.get(toolCallId);
+    if (own) return own.background;
+    for (const [key, run] of this.runs) {
+      if (key.startsWith(`${toolCallId}#`) && run.background) return true;
+    }
+    return false;
   }
 
   get size() {
@@ -105,6 +122,7 @@ export class SubagentBanner {
       for (const [key, run] of this.runs) {
         if (run.runId && run.runId === runId) {
           this.runs.delete(key);
+          this.onSettled?.(key, run.agent);
           return;
         }
       }
@@ -114,6 +132,7 @@ export class SubagentBanner {
     for (const [key, run] of this.runs) {
       if (run.agent === agent) {
         this.runs.delete(key);
+        this.onSettled?.(key, run.agent);
         return;
       }
     }

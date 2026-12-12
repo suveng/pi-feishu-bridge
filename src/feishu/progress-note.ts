@@ -42,6 +42,11 @@ export type ProgressEntry = {
   ok?: boolean;
   /** 被用户中断（session.abort 后兜底标记） */
   aborted?: boolean;
+  /**
+   * 异步委派：工具已返回，但子 agent 还在后台跑。
+   * 这种行不能定格成 ✅，否则用户看到「已完成」其实人还在干活。
+   */
+  awaiting?: boolean;
 };
 
 export type ProgressTrackerOptions = {
@@ -295,11 +300,13 @@ export function inlineCode(text: string): string {
  *
  * 不再用 padEnd 对齐工具名：加粗后渲染宽度不等，补空格反而参差。
  */
-export function formatProgressLine(entry: ProgressEntry): string {
+export function formatProgressLine(entry: ProgressEntry, now: number = Date.now()): string {
   const icon = entry.aborted
     ? "⛔"
     : entry.endedAt == null
-      ? "⏳"
+      ? entry.awaiting
+        ? "🛰"
+        : "⏳"
       : entry.ok === false
         ? "❌"
         : "✅";
@@ -309,7 +316,9 @@ export function formatProgressLine(entry: ProgressEntry): string {
     ? "  · 已中断"
     : entry.endedAt != null
       ? `  · ${formatDuration(entry.endedAt - entry.startedAt)}`
-      : "";
+      : entry.awaiting
+        ? `  · 后台跑 ${formatDuration(Math.max(0, now - entry.startedAt))}`
+        : "";
   return `${icon} ${name}${detail}${cost}`;
 }
 
@@ -383,9 +392,26 @@ export class ProgressTracker {
    * 工具结束。未知 id 直接忽略：没有 start 就没有可更新的行，
    * 凭空补一行反而会让清单与实际执行对不上。
    */
-  end(toolCallId: string, ok: boolean, now: number = Date.now()): void {
+  end(toolCallId: string, ok: boolean, now: number = Date.now(), background = false): void {
     const entry = this.byId.get(toolCallId);
     if (!entry || entry.endedAt != null) return;
+    // 异步委派只是把活丢出去了：留着「在跑」，等完成通知再定格
+    if (background) {
+      entry.awaiting = true;
+      return;
+    }
+    entry.endedAt = now;
+    entry.ok = ok;
+  }
+
+  /**
+   * 异步委派真的跑完了（收到完成通知）。
+   * 未知 id 忽略：还没 start 就没有可收尾的行。
+   */
+  settle(toolCallId: string, ok = true, now: number = Date.now()): void {
+    const entry = this.byId.get(toolCallId);
+    if (!entry || entry.endedAt != null) return;
+    entry.awaiting = false;
     entry.endedAt = now;
     entry.ok = ok;
   }
@@ -417,15 +443,15 @@ export class ProgressTracker {
   render(now: number = Date.now()): string | undefined {
     if (this.opts.mode === "off" || this.entries.length === 0) return undefined;
     // 统一加引用前缀：各档位的输出都要与正文区分开
-    if (this.opts.mode === "steps") return quoteLines(this.renderSteps());
+    if (this.opts.mode === "steps") return quoteLines(this.renderSteps(now));
     if (this.opts.mode === "smart") return quoteLines(this.renderSmart(now) ?? "") || undefined;
     if (this.opts.mode === "action") return quoteLines(this.renderAction(now) ?? "") || undefined;
     return quoteLines(this.renderTimeout(now) ?? "") || undefined;
   }
 
   /** steps：完整累积清单，超出上限时首行 + 折叠计数 + 末尾若干行 */
-  private renderSteps(): string {
-    const lines = this.entries.map(formatProgressLine);
+  private renderSteps(now: number): string {
+    const lines = this.entries.map((entry) => formatProgressLine(entry, now));
     const max = Math.max(3, this.opts.maxLines);
     if (lines.length <= max) return lines.join("\n");
     const tailCount = max - 2;
@@ -442,7 +468,7 @@ export class ProgressTracker {
     const running = this.findRunning();
     const entry = running ?? this.entries[this.entries.length - 1];
     if (!entry) return undefined;
-    const line = formatProgressLine(entry);
+    const line = formatProgressLine(entry, now);
     if (entry.endedAt != null) return line;
     const elapsed = this.quantizeElapsed(now - entry.startedAt);
     if (elapsed < this.opts.timeoutSeconds * 1000) return line;
@@ -471,7 +497,7 @@ export class ProgressTracker {
   private renderSmart(now: number): string | undefined {
     const minMs = Math.max(1, this.opts.smartHistorySeconds) * 1000;
     const { kept, omitted } = this.smartHistory(minMs);
-    const lines = kept.map(formatProgressLine);
+    const lines = kept.map((entry) => formatProgressLine(entry, now));
     if (omitted > 0) lines.unshift(`… 更早 ${omitted} 步已省略 …`);
     for (const entry of this.entries) {
       if (entry.endedAt != null) continue;
@@ -559,7 +585,7 @@ function formatRunningLine(
   minMs: number,
   stepMs: number,
 ): string {
-  const base = formatProgressLine(entry);
+  const base = formatProgressLine(entry, now);
   const elapsed = Math.floor(Math.max(0, now - entry.startedAt) / Math.max(1, stepMs)) * stepMs;
   if (elapsed < minMs) return base;
   return `${base}  · 已 ${formatDuration(elapsed)}`;

@@ -181,7 +181,10 @@ export class ReplyCard implements ReplyCardSink {
   /** 工具执行过程清单；off 档也建一个但不能渲染，省得到处判空 */
   private readonly tracker: ProgressTracker;
   /** 正在跑的子 agent；横幅只在流式卡上有元件，静态卡不展示 */
-  private readonly subagents = new SubagentBanner();
+  private readonly subagents = new SubagentBanner(undefined, {
+    // 后台委派真正跑完时才定格清单那一行，否则会提前显示「已完成」
+    onSettled: (key) => this.tracker.settle(key, true),
+  });
   /** 收尾后冻结：轮末还会来事件，不能再改清单，否则定格的执行记录会变 */
   private trackerFrozen = false;
   private readonly streamOpts: ReturnType<typeof resolveStreamOptions>;
@@ -348,7 +351,10 @@ export class ReplyCard implements ReplyCardSink {
       return;
     }
     if (e.type === "tool_execution_end") {
-      this.tracker.end(String(e.toolCallId ?? ""), e.isError !== true);
+      // subagent 的清单定格在 trackSubagents 里做（要区分同步 / 后台）
+      if (String(e.toolName ?? "") !== "subagent") {
+        this.tracker.end(String(e.toolCallId ?? ""), e.isError !== true);
+      }
       return;
     }
     // 其余事件（text_delta / message_end 等）与过程清单无关
@@ -376,7 +382,11 @@ export class ReplyCard implements ReplyCardSink {
     }
     if (event.type === "tool_execution_end") {
       if (event.toolName !== "subagent") return;
-      this.subagents.endTool(String(event.toolCallId ?? ""), extractToolResultText(event.result));
+      const key = String(event.toolCallId ?? "");
+      const background = this.subagents.isBackground(key);
+      this.subagents.endTool(key, extractToolResultText(event.result));
+      // 异步委派保持「后台跑」直到完成通知；同步的两边都立刻定格
+      this.tracker.end(key, event.isError !== true, Date.now(), background);
       return;
     }
     if (event.type === "message_end") {

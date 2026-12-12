@@ -85,3 +85,25 @@ test("卡片建卡即预留 subagents 元件（否则 CardKit 后面 PUT 不上�
   const plain: any = buildCardKitCardJson({ status: "done", body: "x" });
   assert.equal(JSON.stringify(plain).includes("subagents"), false);
 });
+
+test("后台委派跑完后通知清单定格：isBackground 认出异步，onSettled 回调带 key", () => {
+  const settled: string[] = [];
+  const banner = new SubagentBanner(undefined, { onSettled: (key) => settled.push(key) });
+  banner.startFromToolArgs("tc9", { args: { agent: "kb-dev", task: "改入口", async: true } }, T0);
+  assert.equal(banner.isBackground("tc9"), true);
+  banner.endTool("tc9", "Async: kb-dev [11111111-2222-4333-8444-555555555555]");
+  // 工具返回了但 agent 还在跑：横幅还在，且不触发定格
+  assert.equal(banner.size, 1);
+  assert.deepEqual(settled, []);
+  banner.completeFromText("Background task completed: **kb-dev**\n\n结论…");
+  assert.deepEqual(settled, ["tc9"]);
+});
+
+test("前台委派 isBackground 为 false，并行时任一后台算后台", () => {
+  const banner = new SubagentBanner();
+  banner.startFromToolArgs("tcA", { agent: "scout", task: "只读" }, T0);
+  assert.equal(banner.isBackground("tcA"), false);
+  banner.startFromToolArgs("tcB", { parallel: [{ agent: "scout" }, { agent: "worker" }], async: true }, T0);
+  assert.equal(banner.isBackground("tcB"), true);
+  assert.equal(banner.isBackground("nope"), false);
+});

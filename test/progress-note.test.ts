@@ -423,3 +423,19 @@ test("trimProgressToBytes 空输入或零预算返回空", () => {
   assert.equal(trimProgressToBytes("", 100), "");
   assert.equal(trimProgressToBytes("abc", 0), "");
 });
+
+test("异步委派在清单里保持「后台跑」，直到 settle 才定格", () => {
+  const tracker = new ProgressTracker({ mode: "steps", maxLines: 50 });
+  tracker.start("tc1", "subagent", { args: { agent: "kb-dev", task: "改入口", async: true } }, T0);
+  // 工具调用返回，但人还在跑
+  tracker.end("tc1", true, T0 + 1_000, true);
+  const running = tracker.render(T0 + 65_000) ?? "";
+  assert.match(running, /🛰/);
+  assert.match(running, /后台跑 1m5s/);
+  assert.doesNotMatch(running, /✅/);
+  // 完成通知到达
+  tracker.settle("tc1", true, T0 + 70_000);
+  const done = tracker.render(T0 + 71_000) ?? "";
+  assert.match(done, /✅/);
+  assert.doesNotMatch(done, /后台跑/);
+});
