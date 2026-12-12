@@ -366,7 +366,10 @@ export class ReplyCard implements ReplyCardSink {
     if (e.type === "tool_execution_end") {
       // subagent 的清单定格在 trackSubagents 里做（要区分同步 / 后台）
       if (String(e.toolName ?? "") !== "subagent") {
-        this.tracker.end(String(e.toolCallId ?? ""), e.isError !== true);
+        const id = String(e.toolCallId ?? "");
+        this.tracker.end(id, e.isError !== true);
+        // 出参留给收尾卡的「执行详情」面板；运行中的清单只要一行摘要
+        this.tracker.attachOutput(id, extractToolResultText(e.result));
       }
       return;
     }
@@ -400,6 +403,7 @@ export class ReplyCard implements ReplyCardSink {
       this.subagents.endTool(key, extractToolResultText(event.result));
       // 异步委派保持「后台跑」直到完成通知；同步的两边都立刻定格
       this.tracker.end(key, event.isError !== true, Date.now(), background);
+      this.tracker.attachOutput(key, extractToolResultText(event.result));
       return;
     }
     if (event.type === "message_end") {
@@ -476,6 +480,7 @@ export class ReplyCard implements ReplyCardSink {
             note,
             body: sanitizeBody(this.body),
             title: this.title,
+            steps: this.tracker.stepDetails(),
           }),
         );
       } catch (error) {
@@ -627,11 +632,11 @@ export class ReplyCard implements ReplyCardSink {
       const mapped = status === "failed" ? "failed" : status === "stopped" ? "stopped" : "done";
       if (wasPaused) {
         // 暂停时就已经收过尾（streaming 已关），这里只需再刷一次 header/正文
-        await this.cardkit.updateFinal(mapped, this.note);
+        await this.cardkit.updateFinal(mapped, this.note, this.tracker.stepDetails());
         return;
       }
       // 同一张 CardKit 卡上关闭流式并更新 header（回复/已停止/出错了）
-      await this.cardkit.close(this.body, mapped, this.note);
+      await this.cardkit.close(this.body, mapped, this.note, this.tracker.stepDetails());
       return;
     }
 
@@ -647,6 +652,7 @@ export class ReplyCard implements ReplyCardSink {
             note: this.note,
             body: sanitizeBody(this.body),
             title: this.title,
+            steps: this.tracker.stepDetails(),
           }),
         );
       } catch (error) {

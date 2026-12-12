@@ -130,3 +130,37 @@ test("continuation card can override the default header title", () => {
   const done = buildReplyCard({ key: "k", status: "done", body: "x", title: "回复（接上条）" });
   assert.equal(headerTitle(done), "回复（接上条）");
 });
+
+test("收尾卡把每步渲染成折叠面板，含完整入参与出参", async () => {
+  const { buildCardKitCardJson } = await import("../src/feishu/card-builder.ts");
+  const card: any = buildCardKitCardJson({
+    status: "done",
+    body: "回答正文",
+    steps: [
+      {
+        toolName: "bash",
+        ok: true,
+        aborted: false,
+        awaiting: false,
+        running: false,
+        ms: 47,
+        summary: "tail -4 ~/github/.pi/feishu/restart-trace.log",
+        args: "tail -4 ~/github/.pi/feishu/restart-trace.log",
+        output: "19:22:39 [pid 65652] 结束",
+      },
+    ],
+  });
+  const panels = card.body.elements.filter((el: any) => el.tag === "collapsible_panel");
+  // 这张卡没开清单，只有执行详情这一组面板
+  assert.equal(panels.length, 1);
+  const step = panels.find((el: any) => String(el.header?.title?.content ?? "").includes("bash"));
+  assert.ok(step, "没找到 bash 的执行详情面板");
+  assert.match(step.header.title.content, /✅ \*\*bash\*\*/);
+  assert.match(step.header.title.content, /47ms/);
+  const text = JSON.stringify(step.elements);
+  assert.match(text, /入参/);
+  assert.match(text, /tail -4 ~\/github\/\.pi\/feishu\/restart-trace\.log/);
+  assert.match(text, /出参/);
+  assert.match(text, /19:22:39/);
+  assert.equal(step.expanded, false);
+});

@@ -5,6 +5,7 @@
  * running 卡必须带「停止」按钮（与 card-builder 契约一致）。
  */
 import { buildCardKitCardJson, type ReplyCardStatus } from "./card-builder.ts";
+import type { ProgressStepDetail } from "./progress-note.ts";
 import { stripLocalImageMarkdown } from "./image-send.ts";
 import { stripLocalFileMarkdown } from "./file-send.ts";
 import { ElementTextChannel, ProgressChannel } from "./progress-channel.ts";
@@ -334,6 +335,7 @@ export class CardKitStream {
     finalText?: string,
     finalStatus: CardKitCardStatus = "done",
     note?: string,
+    steps?: ProgressStepDetail[],
   ): Promise<void> {
     if (finalText) this.ensureFinal(finalText);
     if (this.interval) {
@@ -379,9 +381,13 @@ export class CardKitStream {
    * 全量更新卡片（流式已关也能再刷）。
    * 暂停卡要能翻成「已选择 / 已停止」，否则会永远停在「等你选择」。
    */
-  async updateFinal(finalStatus: CardKitCardStatus, note?: string): Promise<void> {
+  async updateFinal(
+    finalStatus: CardKitCardStatus,
+    note?: string,
+    steps?: ProgressStepDetail[],
+  ): Promise<void> {
     try {
-      if (!(await this.putFinalCard(finalStatus, note))) {
+      if (!(await this.putFinalCard(finalStatus, note, steps))) {
         await this.sendOversizeFallback(finalStatus);
       }
     } catch (e) {
@@ -430,7 +436,11 @@ export class CardKitStream {
    * 全量更新卡片正文与 header（不做流式收尾，可重复调用）。
    * 返回是否更新成功：失败时调用方要跑兜底流程（整卡超 30KB 时卡片会一直停在「回复中」）。
    */
-  private async putFinalCard(finalStatus: CardKitCardStatus, note?: string): Promise<boolean> {
+  private async putFinalCard(
+    finalStatus: CardKitCardStatus,
+    note?: string,
+    steps?: ProgressStepDetail[],
+  ): Promise<boolean> {
     if (!this.cardId) return false;
     const t = await withRetry(() => this.getToken(), {
       maxRetries: 3,
@@ -448,6 +458,8 @@ export class CardKitStream {
       progress: this.progressEnabled ? this.progress.snapshot().body : undefined,
       progressTitle: this.progress.snapshot().title,
       progressCollapsed: this.progressCollapsed,
+      // 每步入参 / 出参：收尾卡里能点开看全，运行中做不到（CardKit 不能新增元件）
+      steps,
       // 子 agent 横幅：完成即移除，收尾时多半已经是空的
       subagents: this.subagentsEnabled ? this.subagents.snapshot() : undefined,
     });

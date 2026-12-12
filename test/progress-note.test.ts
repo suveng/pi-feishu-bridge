@@ -91,12 +91,17 @@ test("toolDetailLimit 按工具类型收紧且不放大配置小值", () => {
   assert.equal(toolDetailLimit("bash", 30), 30);
 });
 
-test("ProgressTracker 的 bash 行只留前 60 字", () => {
+test("长命令改用代码块显示全，行内摘要仍按 60 字截断", () => {
   const t = tracker("steps");
   t.start("c1", "bash", { command: `${"a".repeat(80)}${"b".repeat(80)}` }, T0);
   const text = t.render(T0 + 1000) ?? "";
-  assert.equal(text.includes("b".repeat(70)), false);
-  assert.equal(text.includes("…"), true);
+  // 行内代码不折行，长命令会被中部省略吃掉关键参数；超过 60 字改代码块后能看全
+  assert.equal(text.includes("b".repeat(70)), true);
+  assert.match(text, /^(?:✅|⏳) \*\*bash\*\*/);
+  assert.match(text, /```/);
+  // 一行摘要（detail）仍按 60 字收，供收尾卡面板标题用
+  const detail = formatProgressLine(t["entries"][0], T0 + 1000);
+  assert.equal(detail.includes("…"), true);
 });
 
 test("委派工具参数出「谁 · 干什么」，不打 JSON", () => {
@@ -223,18 +228,20 @@ test("未知 toolCallId 的 end 被忽略，不凭空补行", () => {
   assert.equal(t.render(T0), undefined);
 });
 
-test("steps 档超过 maxLines 时首行 + 折叠计数 + 末尾若干行", () => {
+test("steps 档超上限时留最近的步 + 耗时最长的步，中间只报数量", () => {
   const t = tracker("steps", { maxLines: 5 });
   for (let i = 0; i < 12; i += 1) {
     t.start(`t${i}`, "bash", { command: `cmd-${i}` }, T0 + i);
-    t.end(`t${i}`, true, T0 + i + 1);
+    // 第 2、3 步故意跑得久：它们是「值得回看」的重点，不能被按位置截掉
+    t.end(`t${i}`, true, T0 + i + (i === 2 || i === 3 ? 5000 : 1));
   }
-  const lines = t.render(T0 + 20)!.split("\n");
-  assert.equal(lines.length, 5);
-  assert.match(lines[0], /cmd-0/);
-  // 12 条上 5 行：首行 cmd-0 + 折叠行 + 末尾 cmd-9/10/11，被折叠的是 cmd-1..8 共 8 条
-  assert.match(lines[1], /中间 8 步已折叠/);
-  assert.match(lines[4], /cmd-11/);
+  const text = t.render(T0 + 20)!;
+  const lines = text.split("\n");
+  assert.equal(lines[0], "… 更早 7 步已省略 …");
+  assert.match(text, /cmd-11/);
+  assert.match(text, /cmd-2/); // 慢步骤被保留
+  assert.match(text, /cmd-3/);
+  assert.equal(text.includes("cmd-5"), false); // 又快又旧：省略
 });
 
 test("off 档不渲染，也不需要卡片预留元件", () => {
@@ -306,7 +313,7 @@ test("abortAll 把所有进行中的行标成已中断（session.abort 不发 en
   assert.equal(t.abortAll(T0 + 6000), 0);
 });
 
-test("清单整块包成引用块，展开后与正文一眼分开", () => {
+test("steps 档不加引用前缀（面板边框已隔离，代码块套引用块会渲染坏）", () => {
   const t = tracker("steps");
   t.start("t1", "read", { path: "src/a.ts" }, T0);
   t.end("t1", true, T0 + 200);
@@ -314,9 +321,8 @@ test("清单整块包成引用块，展开后与正文一眼分开", () => {
 
   const lines = t.render(T0 + 300)!.split("\n");
   assert.equal(lines.length, 2);
-  // 每行都带引用前缀：飞书会渲染成左侧竖线 + 缩进，与正文的平铺段落区分开
-  assert.equal(lines.every((l) => l.startsWith("> ")), true);
-  assert.match(lines[0], /^> ✅ \*\*read\*\*/);
+  assert.equal(lines.some((l) => l.startsWith(">")), false);
+  assert.match(lines[0], /^✅ \*\*read\*\*/);
 });
 
 test("action 档的输出同样带引用前缀", () => {
@@ -326,16 +332,15 @@ test("action 档的输出同样带引用前缀", () => {
   assert.equal(lines.every((l) => l.startsWith("> ")), true);
 });
 
-test("折叠计数行与其余行一样带引用前缀（不出现双重 > ）", () => {
+test("steps 档的省略行是单独一行，不带引用前缀", () => {
   const t = tracker("steps", { maxLines: 4 });
   for (let i = 0; i < 10; i += 1) {
     t.start(`t${i}`, "bash", { command: `cmd-${i}` }, T0 + i);
     t.end(`t${i}`, true, T0 + i + 1);
   }
   const lines = t.render(T0 + 20)!.split("\n");
-  assert.equal(lines.every((l) => l.startsWith("> ")), true);
-  assert.equal(lines.some((l) => l.startsWith("> > ")), false);
-  assert.match(lines[1], /中间 \d+ 步已折叠/);
+  assert.equal(lines.some((l) => l.startsWith(">")), false);
+  assert.match(lines[0], /… 更早 \d+ 步已省略 …/);
 });
 
 test("CardKit 卡把清单收进折叠面板，且排在 content 之前", () => {
@@ -438,4 +443,34 @@ test("异步委派在清单里保持「后台跑」，直到 settle 才定格", 
   const done = tracker.render(T0 + 71_000) ?? "";
   assert.match(done, /✅/);
   assert.doesNotMatch(done, /后台跑/);
+});
+
+test("stepDetails 导出每一步的完整入参与出参（出参按上限截断）", () => {
+  const t = tracker("steps");
+  const long = "x".repeat(3000);
+  t.start("c1", "bash", { command: "npm test -- --grep 慢" }, T0);
+  t.attachOutput("c1", long);
+  t.end("c1", true, T0 + 1500);
+  t.start("c2", "bash", { command: "ls" }, T0 + 2000);
+
+  const steps = t.stepDetails(T0 + 3000);
+  assert.equal(steps.length, 2);
+  assert.equal(steps[0].toolName, "bash");
+  assert.equal(steps[0].args, "npm test -- --grep 慢"); // 完整入参，不压成 60 字
+  assert.equal(steps[0].ms, 1500);
+  assert.equal(steps[0].ok, true);
+  assert.match(steps[0].output ?? "", /已截断/);
+  assert.equal((steps[0].output ?? "").length < 3000, true);
+  // 还在跑的步骤：running=true，耗时按当前时间算
+  assert.equal(steps[1].running, true);
+  assert.equal(steps[1].ms, 1000);
+  assert.equal(steps[1].output, undefined);
+});
+
+test("attachOutput 对未知 id 与空文本都不记，避免面板被噪声撑满", () => {
+  const t = tracker("steps");
+  t.start("c1", "bash", { command: "ls" }, T0);
+  t.attachOutput("nope", "ghost");
+  t.attachOutput("c1", "   ");
+  assert.equal(t.stepDetails(T0 + 1)[0].output, undefined);
 });

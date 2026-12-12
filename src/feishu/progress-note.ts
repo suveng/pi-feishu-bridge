@@ -30,6 +30,25 @@ export const SMART_MAX_HISTORY = 20;
 export const SMART_REFRESH_SECONDS = 30;
 
 /** 单条工具执行记录 */
+/**
+ * 收尾卡「执行详情」用的单步快照。
+ * 与 ProgressEntry 的区别：已结算成最终值（耗时、状态），并带上完整入参与出参。
+ */
+export type ProgressStepDetail = {
+  toolName: string;
+  ok: boolean;
+  aborted: boolean;
+  awaiting: boolean;
+  running: boolean;
+  ms: number;
+  /** 单行摘要（折叠面板的标题用） */
+  summary: string;
+  /** 完整入参（多行原样） */
+  args: string;
+  /** 工具出参（多行，已截断）；没抓到就是空 */
+  output?: string;
+};
+
 export type ProgressEntry = {
   toolCallId: string;
   toolName: string;
@@ -47,6 +66,10 @@ export type ProgressEntry = {
    * 这种行不能定格成 ✅，否则用户看到「已完成」其实人还在干活。
    */
   awaiting?: boolean;
+  /** 完整入参（保留换行），供收尾卡「执行详情」折叠面板展开查看 */
+  argsFull?: string;
+  /** 工具出参（已截断），同上 */
+  output?: string;
 };
 
 export type ProgressTrackerOptions = {
@@ -70,6 +93,10 @@ export type ProgressTrackerOptions = {
 };
 
 const DEFAULT_COMMAND_CHARS = 200;
+/** 超过这个长度的命令改用代码块（行内代码不折行，长命令会被中部省略吃掉参数） */
+const INLINE_COMMAND_CHARS = 60;
+/** 代码块里最多显示几行命令 */
+const STEP_CODE_MAX_LINES = 3;
 const DEFAULT_REFRESH_SECONDS = 5;
 /** 折叠面板标题里的命令摘要长度（只有一行，不能占满） */
 const TITLE_DETAIL_CHARS = 30;
@@ -115,6 +142,49 @@ const PREFERRED_ARG_KEYS = [
   "url",
   "prompt",
 ];
+
+const MAX_ARGS_FULL = 800;
+const MAX_OUTPUT_FULL = 1200;
+
+/** 多行裁剪：保留换行，超长在尾部标出省略量（不静默丢字） */
+export function clipMultiline(text: string, maxChars: number): string {
+  const clean = text.replace(/\r\n/g, "\n").replace(/[ \t]+$/gm, "").trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars)}\n… 已截断（原 ${clean.length} 字）`;
+}
+
+/**
+ * 完整入参（**保留换行**，不压成单行）。
+ * 与 summarizeToolArgs 的分工：那个给运行中的一行摘要，这个给收尾详情面板。
+ */
+export function formatToolArgsFull(args: unknown, toolName: string = ""): string {
+  if (args == null) return "";
+  if (DISPATCH_ARG_TOOLS.has(toolName)) {
+    const dispatch = summarizeDispatch(args, MAX_ARGS_FULL);
+    if (dispatch) return dispatch;
+  }
+  let text = "";
+  if (typeof args === "string") {
+    text = args;
+  } else if (typeof args === "object") {
+    const record = args as Record<string, unknown>;
+    const hit = PREFERRED_ARG_KEYS.find(
+      (key) => typeof record[key] === "string" && (record[key] as string).trim() !== "",
+    );
+    if (hit) {
+      text = String(record[hit]);
+    } else {
+      try {
+        text = JSON.stringify(args, null, 2);
+      } catch {
+        text = String(args);
+      }
+    }
+  } else {
+    text = String(args);
+  }
+  return clipMultiline(text, MAX_ARGS_FULL);
+}
 
 /**
  * 把工具参数压成一行可读摘要。
@@ -323,6 +393,26 @@ export function formatProgressLine(entry: ProgressEntry, now: number = Date.now(
 }
 
 /**
+ * 单步渲染：短命令仍用行内代码（省高度），长命令 / 多行命令改用代码块。
+ *
+ * 行内代码在飞书里不折行，长命令会被中部省略成 `tail -4 ~/github/pi/feishu/re...e('/Users/…`，
+ * 关键参数正好被吃掉。代码块会自动折行，最多显示 3 行，再长就在块尾标出剩余行数。
+ */
+export function formatProgressBlock(entry: ProgressEntry, now: number = Date.now()): string {
+  const code = (entry.argsFull ?? "").trim() || entry.detail;
+  const multiline = code.includes("\n");
+  if (!code || (!multiline && code.length <= INLINE_COMMAND_CHARS)) {
+    return formatProgressLine(entry, now);
+  }
+  const head = formatProgressLine({ ...entry, detail: "" }, now);
+  const lines = code.split("\n");
+  const shown = lines.slice(0, STEP_CODE_MAX_LINES);
+  const restLines = lines.length - shown.length;
+  const fenced = ["```", ...shown, ...(restLines > 0 ? [`… 还有 ${restLines} 行`] : []), "```"];
+  return `${head}\n${fenced.join("\n")}`;
+}
+
+/**
  * 把整块清单转成引用块。
  *
  * 目的：**展开面板后能和正文一眼分开**。引用块在飞书里带左侧竖线与缩进，
@@ -373,15 +463,18 @@ export class ProgressTracker {
       toolDetailLimit(toolName, this.opts.commandChars),
       toolName,
     );
+    const argsFull = formatToolArgsFull(args, toolName);
     const existing = this.byId.get(toolCallId);
     if (existing) {
       existing.detail = detail;
+      existing.argsFull = argsFull;
       return;
     }
     const entry: ProgressEntry = {
       toolCallId,
       toolName: toolName || "tool",
       detail,
+      argsFull,
       startedAt: now,
     };
     this.byId.set(toolCallId, entry);
@@ -442,25 +535,41 @@ export class ProgressTracker {
    */
   render(now: number = Date.now()): string | undefined {
     if (this.opts.mode === "off" || this.entries.length === 0) return undefined;
-    // 统一加引用前缀：各档位的输出都要与正文区分开
-    if (this.opts.mode === "steps") return quoteLines(this.renderSteps(now));
+    // steps 档含多行代码块：引用块里再套 ``` 飞书会渲染坏，所以它不带引用前缀
+    // （清单本来就在折叠面板里，边框已经足够区分）
+    if (this.opts.mode === "steps") return this.renderSteps(now);
+    // 其余档位只有单行文本，统一加引用前缀与正文区分
     if (this.opts.mode === "smart") return quoteLines(this.renderSmart(now) ?? "") || undefined;
     if (this.opts.mode === "action") return quoteLines(this.renderAction(now) ?? "") || undefined;
     return quoteLines(this.renderTimeout(now) ?? "") || undefined;
   }
 
-  /** steps：完整累积清单，超出上限时首行 + 折叠计数 + 末尾若干行 */
+  /**
+   * steps：累积清单。
+   *
+   * 超过上限时**不按位置截**：留最近的几步（现场）+ 耗时最长的几步（重点），
+   * 中间省略。按位置截会把「刚才跑了 3 分钟的构建」一起折掉，那正是要看的。
+   */
   private renderSteps(now: number): string {
-    const lines = this.entries.map((entry) => formatProgressLine(entry, now));
+    const { kept, omitted } = this.pickSteps(now);
+    const blocks = kept.map((entry) => formatProgressBlock(entry, now));
+    if (omitted > 0) blocks.unshift(`… 更早 ${omitted} 步已省略 …`);
+    return blocks.join("\n");
+  }
+
+  /** 清单保留策略：最近 N 步 + 其余步骤里耗时最长的 2 步，按时间还原顺序 */
+  private pickSteps(now: number): { kept: ProgressEntry[]; omitted: number } {
     const max = Math.max(3, this.opts.maxLines);
-    if (lines.length <= max) return lines.join("\n");
-    const tailCount = max - 2;
-    const hidden = lines.length - 1 - tailCount;
-    return [
-      lines[0],
-      `… 中间 ${hidden} 步已折叠 …`,
-      ...lines.slice(-tailCount),
-    ].join("\n");
+    if (this.entries.length <= max) return { kept: this.entries, omitted: 0 };
+    const recent = this.entries.slice(-Math.max(1, max - 2));
+    const rest = this.entries.filter((entry) => !recent.includes(entry));
+    const slowest = rest
+      .map((entry) => ({ entry, ms: Math.max(0, (entry.endedAt ?? now) - entry.startedAt) }))
+      .sort((a, b) => b.ms - a.ms)
+      .slice(0, 2)
+      .map((item) => item.entry);
+    const kept = this.entries.filter((entry) => recent.includes(entry) || slowest.includes(entry));
+    return { kept, omitted: this.entries.length - kept.length };
   }
 
   /** action：只留当前这一个工具（没有进行中的就留最后一个） */
@@ -533,6 +642,33 @@ export class ProgressTracker {
   private quantizeElapsed(ms: number): number {
     const step = this.elapsedStepMs();
     return Math.floor(Math.max(0, ms) / step) * step;
+  }
+
+  /** 记下工具出参（收尾卡详情面板用）。空文本直接忽略，别把面板撑满 */
+  attachOutput(toolCallId: string, text: string): void {
+    const entry = this.byId.get(toolCallId);
+    if (!entry || !text) return;
+    const clipped = clipMultiline(text, MAX_OUTPUT_FULL);
+    if (!clipped) return;
+    entry.output = clipped;
+  }
+
+  /** 收尾卡「执行详情」：按时间顺序导出每一步的最终快照 */
+  stepDetails(now: number = Date.now()): ProgressStepDetail[] {
+    return this.entries.map((entry) => {
+      const end = entry.endedAt ?? now;
+      return {
+        toolName: entry.toolName,
+        ok: entry.ok !== false,
+        aborted: entry.aborted === true,
+        awaiting: entry.awaiting === true,
+        running: entry.endedAt == null && entry.awaiting !== true,
+        ms: Math.max(0, end - entry.startedAt),
+        summary: entry.detail,
+        args: entry.argsFull ?? entry.detail,
+        output: entry.output,
+      };
+    });
   }
 
   private findRunning(): ProgressEntry | undefined {

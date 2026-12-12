@@ -16,6 +16,73 @@ const MAX_NOTE_CHARS = 96;
 const WAITING_TEXT = "正在回复…";
 const PAUSED_TEXT = "（已暂停，等你在选择题卡片上作答）";
 
+import { formatDuration, type ProgressStepDetail } from "./progress-note.ts";
+
+/** 收尾卡「执行详情」最多展开几个面板：卡片 JSON 有 30KB 上限，别把自己撑爆 */
+const MAX_STEP_PANELS = 6;
+/** 代码块围栏：直接写在模板字符串里会和反引号冲突 */
+const FENCE = "```";
+/** 单步入参 / 出参在面板里的字符上限（比 ProgressEntry 里的更紧，留余量给其它元件） */
+const PANEL_ARGS_CHARS = 500;
+const PANEL_OUTPUT_CHARS = 600;
+
+/**
+ * 单步执行详情折叠面板（CardKit 2.0）。
+ *
+ * 为什么要折叠：一道命令的完整入参 + 出参经常几百字，全铺开会把正文挤没；
+ * 折叠后经验上「一眼看到的仍是清单」，想深究再点开，对应 DSH / Orca 那种 tool-call 卡片。
+ */
+export function buildStepPanel(step: ProgressStepDetail, now: number = Date.now()): object {
+  const icon = step.aborted ? "⛔" : step.running ? "⏳" : step.awaiting ? "🛰" : step.ok ? "✅" : "❌";
+  const cost = formatDuration(step.running || step.awaiting ? Math.max(0, now - 0) : step.ms);
+  const summary = clip(step.summary || step.args.split("\n")[0] || "", 60);
+  const title = `${icon} **${step.toolName}**${summary ? `  ${summary}` : ""} · ${step.running || step.awaiting ? "进行中" : formatDuration(step.ms)}`;
+  const elements: object[] = [];
+  const args = clip(step.args.trim(), PANEL_ARGS_CHARS);
+  if (args) elements.push({ tag: "markdown", content: `**入参**\n${FENCE}\n${args}\n${FENCE}` });
+  const output = clip((step.output ?? "").trim(), PANEL_OUTPUT_CHARS);
+  if (output) elements.push({ tag: "markdown", content: `**出参**\n${FENCE}\n${output}\n${FENCE}` });
+  if (elements.length === 0) elements.push({ tag: "markdown", content: "（没有记录到入参 / 出参）" });
+  return {
+    tag: "collapsible_panel",
+    expanded: false,
+    header: {
+      title: { tag: "markdown", content: title },
+      vertical_align: "center",
+      icon: { tag: "standard_icon", token: "down-small-ccm_outlined", size: "16px 16px" },
+      icon_position: "right",
+      icon_expanded_angle: -180,
+    },
+    border: { color: "grey", corner_radius: "5px" },
+    vertical_spacing: "6px",
+    padding: "6px 8px 6px 8px",
+    elements,
+  };
+}
+
+/** 超长截断（带省略标记，不静默丢字） */
+function clip(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n… 已截断（原 ${text.length} 字）`;
+}
+
+/** 把一步清单导出成折叠面板组：超过上限时留耗时最长的，其余只报数量 */
+export function buildStepPanels(steps: ProgressStepDetail[], now: number = Date.now()): object[] {
+  if (steps.length === 0) return [];
+  const kept = steps.length <= MAX_STEP_PANELS
+    ? steps
+    : [...steps]
+        .map((step, index) => ({ step, index }))
+        .sort((a, b) => b.step.ms - a.step.ms)
+        .slice(0, MAX_STEP_PANELS)
+        .sort((a, b) => a.index - b.index)
+        .map((item) => item.step);
+  const panels = kept.map((step) => buildStepPanel(step, now));
+  const omitted = steps.length - kept.length;
+  if (omitted > 0) panels.unshift({ tag: "markdown", content: `… 另有 ${omitted} 步未展开（卡片体积上限）` });
+  return panels;
+}
+
 /** CardKit JSON 2.0 停止按钮（直接放在 elements 里，不用 1.0 的 action 模块） */
 export function buildStopButton(key: string, runId?: string) {
   return {
@@ -67,6 +134,8 @@ export function buildCardKitCardJson(input: {
   subagents?: string;
   /** 覆盖默认标题；续段用「回复（接上条）」交代上下文 */
   title?: string;
+  /** 收尾卡的「执行详情」：每步一个折叠面板（只在终态有意义） */
+  steps?: ProgressStepDetail[];
   streaming?: boolean;
   printFrequencyMs?: number;
   printStep?: number;
@@ -120,12 +189,16 @@ export function buildCardKitCardJson(input: {
     }
   } else if (input.status === "done") {
     if (subagentElement) elements.push(subagentElement);
-    if (progressElement) elements.push(progressElement);
+    // 有执行详情面板时不再叠一份清单：内容重复，还挤占 30KB 体积
+    const hasSteps = (input.steps?.length ?? 0) > 0;
+    if (progressElement && !hasSteps) elements.push(progressElement);
     elements.push({
       tag: "markdown",
       content: body || " ",
       element_id: "content",
     });
+    // 执行详情：每步入参 / 出参都能点开看全，默认收起
+    elements.push(...buildStepPanels(input.steps ?? []));
     // 收尾底部指标（耗时 · 上下文 · 模型）：小字灰色，不抢正文
     if (note) elements.push({ tag: "markdown", content: `<font color='grey'>${note}</font>` });
   } else {
@@ -177,6 +250,8 @@ export function buildReplyCard(input: {
   body?: string;
   runId?: string;
   title?: string;
+  /** 1.0 卡片没有 collapsible_panel：详情直接摊成代码块，长清单会被截断 */
+  steps?: ProgressStepDetail[];
 }) {
   const running = input.status === "running";
   const showStop = running || input.status === "paused";
@@ -214,6 +289,17 @@ export function buildReplyCard(input: {
       tag: "div",
       text: { tag: "lark_md", content: body || " " },
     });
+    for (const step of (input.steps ?? []).slice(0, 5)) {
+      const args = clip(step.args.trim(), 400);
+      if (!args) continue;
+      elements.push({
+        tag: "div",
+        text: {
+          tag: "lark_md",
+          content: `${step.ok ? "✅" : "❌"} **${step.toolName}** · ${formatDuration(step.ms)}\n${FENCE}\n${args}\n${FENCE}`,
+        },
+      });
+    }
     if (note) {
       elements.push({
         tag: "div",
