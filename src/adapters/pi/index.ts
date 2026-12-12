@@ -36,7 +36,8 @@ import {
 import { BotUnavailableError, FeishuTransport } from "../../feishu/transport.ts";
 import { resolveInProcessStatus } from "../../feishu/ws-status.ts";
 import { withBackoffRetry } from "../../feishu/retry.ts";
-import type { FeishuConfig, FeishuStatus } from "../../feishu/types.ts";
+import type { FeishuConfig, FeishuMessage, FeishuStatus } from "../../feishu/types.ts";
+import { detectInstallDrift, versionOfRelease } from "../../feishu/install-watch.ts";
 import { createCardActionHandler } from "../../feishu/card-actions.ts";
 import { FeishuScheduleService } from "../../feishu/schedule-service.ts";
 import { FeishuApprovalService } from "../../feishu/approval-service.ts";
@@ -539,9 +540,69 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
         process.exit(0);
       }
     });
+    /**
+     * 进程仍在旧 release 上跑（pi 已升级、旧目录被删）时，懒加载的 bundle chunk 会 import 失败，
+     * 表现为模型调用报错、飞书侧只剩 "No response."（2026-12-12 事故）。
+     * 这里先告知用户，再复用 `/restart` 的票据 + worker 机制换新代码接管；每个进程只触发一次。
+     */
+    let installDriftHandled = false;
+    async function guardInstallDrift(msg: FeishuMessage): Promise<boolean> {
+      if (installDriftHandled) return false;
+      if (process.env.PI_FEISHU_DAEMON !== "1") return false;
+      const activeTransport = transport;
+      if (!activeTransport) return false;
+      const drift = detectInstallDrift();
+      if (!drift.drifted) return false;
+      installDriftHandled = true;
+      const from = versionOfRelease(drift.runningRelease) ?? "unknown";
+      const to = versionOfRelease(drift.installedRelease) ?? "unknown";
+      debugLog("feishu.install_drift.detected", {
+        from,
+        to,
+        runningRelease: drift.runningRelease,
+        installedRelease: drift.installedRelease,
+      });
+      try {
+        await activeTransport.sendText(
+          msg.chatId,
+          `检测到 Pi 已升级（${from} → ${to}），当前桥接进程仍在旧代码上运行，模型调用会失败。正在重启桥接，稍后请重发这条消息。`,
+        );
+      } catch (error) {
+        debugLog("feishu.install_drift.notice_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      try {
+        const result = await requestRestart({
+          transport: activeTransport,
+          trigger: { messageId: msg.messageId, chatId: msg.chatId },
+          extensionPath: extensionEntry,
+          cwd: process.cwd(),
+          force: false,
+        });
+        if (!result.ok) {
+          debugLog("feishu.install_drift.restart_failed", { error: result.error });
+          installDriftHandled = false;
+          return false;
+        }
+      } catch (error) {
+        debugLog("feishu.install_drift.restart_error", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        installDriftHandled = false;
+        return false;
+      }
+      // 与 `/restart` 相同的收尾：留 1.2s 让消息与票据落库，再走信号路径（installExitFlush 会收尾「回复中」卡片）
+      setTimeout(() => {
+        terminateLauncherParent();
+        process.kill(process.pid, "SIGTERM");
+      }, 1200);
+      return true;
+    }
+
     transport = new FeishuTransport(
       cfg,
-      (msg) => messageHandler.handle(msg),
+      (msg) => guardInstallDrift(msg).then((handled) => (handled ? undefined : messageHandler.handle(msg))),
       // 第 4 参把 bridgeStore 交给卡片回调：发版审查的会话要绑到审查群路由上，否则结论回不到群里
       createCardActionHandler(conversations, () => transport, scheduleService, () => bridgeStore, approvalService, setupService, searchService),
     );
