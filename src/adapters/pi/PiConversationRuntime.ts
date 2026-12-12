@@ -306,10 +306,13 @@ export class PiConversationRuntime implements ConversationRuntime {
       // 此时只有扩展 notify 的输出可用（只读命令如 /req 状态 全靠它）
       const grew = (session.messages?.length ?? 0) > baselineMessageCount;
       const freshAnswer = grew ? extractLastAssistantText(session) : "";
-      const answer = freshAnswer || uiNotifyText;
+      // 模型调用失败时 freshAnswer 为空：优先把错误原因透给用户，而不是回一句 "No response."
+      const failureNotice = freshAnswer ? undefined : extractLastAssistantFailure(session);
+      const answer = freshAnswer || uiNotifyText || (failureNotice ? `⚠️ 模型调用失败：${failureNotice}` : "");
       debugLog("feishu.prompt.done", {
         key,
         answerLength: answer.length,
+        failureNotice,
         grew,
         uiNotifyLength: uiNotifyText.length,
         deltaCount,
@@ -1549,6 +1552,31 @@ function extractAssistantTextDelta(event: any): string | undefined {
   }
   return undefined;
 }
+
+/**
+ * 最近一条 assistant 消息若是**错误收尾**（stopReason === "error"），返回可展示的原因。
+ *
+ * 为什么需要它：模型调用失败时 Pi 会写一条 content 为空、stopReason=error 的 assistant 消息，
+ * 于是 extractLastAssistantText 返回 ""，桥接只能回一句 "No response."（2026-12-12 事故：
+ * daemon 升级后懒加载 chunk 缺失，飞书侧只看到「No response.」）。把 errorMessage 透出来，
+ * 用户至少知道是模型/环境出错，而不是"机器人坏了"。
+ */
+export function extractLastAssistantFailure(session: AgentSession): string | undefined {
+  const messages = [...(session.messages || [])].reverse();
+  for (const msg of messages as any[]) {
+    if (msg.role !== "assistant") continue;
+    if (msg.stopReason !== "error") return undefined;
+    const raw = typeof msg.errorMessage === "string" ? msg.errorMessage.trim() : "";
+    if (!raw) return "模型调用失败（未返回错误详情）";
+    return raw.length > MAX_ERROR_NOTICE_CHARS
+      ? `${raw.slice(0, MAX_ERROR_NOTICE_CHARS)}…（已截断）`
+      : raw;
+  }
+  return undefined;
+}
+
+/** 错误摘要上限：够看清原因，又不至于把整屏堆栈刷进飞书卡片 */
+const MAX_ERROR_NOTICE_CHARS = 500;
 
 function extractLastAssistantText(session: AgentSession): string {
   const messages = [...(session.messages || [])].reverse();
