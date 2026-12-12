@@ -126,6 +126,8 @@ export function buildCardKitCardJson(input: {
       content: body || " ",
       element_id: "content",
     });
+    // 收尾底部指标（耗时 · 上下文 · 模型）：小字灰色，不抢正文
+    if (note) elements.push({ tag: "markdown", content: `<font color='grey'>${note}</font>` });
   } else {
     const parts: string[] = [];
     if (note) parts.push(note);
@@ -212,6 +214,12 @@ export function buildReplyCard(input: {
       tag: "div",
       text: { tag: "lark_md", content: body || " " },
     });
+    if (note) {
+      elements.push({
+        tag: "div",
+        text: { tag: "lark_md", content: `<font color='grey'>${note}</font>` },
+      });
+    }
   } else {
     if (note) {
       elements.push({

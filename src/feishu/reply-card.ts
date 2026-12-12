@@ -117,6 +117,13 @@ type ReplyCardTransport = {
  * 并误以为桥接把卡片弄丢了。桥接无法从这段文字还原出真实调用（没有 askId、没有回调），
  * 所以这里做「删掉 + 告诉用户重发」，并打 debug 日志留证据。
  */
+/** 上下文用量压成 64.7k 这种短写法 */
+function formatTokens(tokens: number): string {
+  if (tokens < 1000) return String(tokens);
+  const k = tokens / 1000;
+  return `${k < 100 ? k.toFixed(1) : Math.round(k)}k`;
+}
+
 function sanitizeBody(raw: string): string {
   const leak = stripToolTagLeak(raw);
   if (leak.leaked.length === 0) return stripLocalFileMarkdown(stripLocalImageMarkdown(raw));
@@ -187,6 +194,11 @@ export class ReplyCard implements ReplyCardSink {
   });
   /** 收尾后冻结：轮末还会来事件，不能再改清单，否则定格的执行记录会变 */
   private trackerFrozen = false;
+  /** 这一轮的起点，用于收尾时的耗时 */
+  private readonly turnStartedAt = Date.now();
+  /** 最近一条 assistant 消息的上下文总量与模型，收尾时写进底部 note */
+  private contextTokens: number | undefined;
+  private modelLabel: string | undefined;
   private readonly streamOpts: ReturnType<typeof resolveStreamOptions>;
   private readonly key: string;
   private readonly target: ReplyCardTarget;
@@ -335,8 +347,9 @@ export class ReplyCard implements ReplyCardSink {
       isError?: boolean;
       message?: unknown;
     };
-    // 子 agent 横幅不看 progressMode：它是另一条通道
+    // 子 agent 横幅与底部指标都不看 progressMode：它们是另一条通道
     this.trackSubagents(ev);
+    this.captureMetrics(ev);
     if (this.trackerFrozen || this.tracker.mode === "off") return;
     const e = ev;
     if (e.type === "tool_execution_start") {
@@ -558,6 +571,34 @@ export class ReplyCard implements ReplyCardSink {
     });
   }
 
+  /**
+   * 收尾卡底部补「耗时 · 上下文 · 模型」。
+   *
+   * 只有收尾能写 note：流式跑的时候卡片只能按 element 更新，note 不在其列。
+   * 用户拿这三个数判断值不值得压缩、用的是哪个模型。
+   */
+  private withMetrics(note: string | undefined): string {
+    const parts: string[] = [];
+    const elapsed = Date.now() - this.turnStartedAt;
+    parts.push(`${(elapsed / 1000).toFixed(1)}s`);
+    if (this.contextTokens) parts.push(formatTokens(this.contextTokens));
+    if (this.modelLabel) parts.push(this.modelLabel);
+    if (parts.length === 0) return note ?? "";
+    return note ? `${note} · ${parts.join(" · ")}` : parts.join(" · ");
+  }
+
+  /** 从 message_end 里摘上下文用量与模型（assistant 消息才有）；摘不到就保持上一次的值 */
+  private captureMetrics(event: { type?: string; message?: unknown }): void {
+    if (event.type !== "message_end") return;
+    const message = event.message as { role?: string; model?: unknown; provider?: unknown; usage?: { totalTokens?: unknown } } | undefined;
+    if (!message || message.role !== "assistant") return;
+    const total = message.usage?.totalTokens;
+    if (typeof total === "number" && total > 0) this.contextTokens = total;
+    const model = typeof message.model === "string" ? message.model : undefined;
+    const provider = typeof message.provider === "string" ? message.provider : undefined;
+    if (model) this.modelLabel = provider ? `${provider}/${model}` : model;
+  }
+
   private async renderFinal(
     status: ReplyCardFinalStatus,
     note: string | undefined,
@@ -566,7 +607,7 @@ export class ReplyCard implements ReplyCardSink {
     unregisterLiveCard(this);
     const wasPaused = this.status === "paused";
     this.status = status;
-    this.note = note ?? defaultFinalNote(status);
+    this.note = this.withMetrics(note ?? defaultFinalNote(status));
     // 中断兜底（必需）：session.abort() 不保证发出 tool_execution_end，
     // 不收尾的话用户按了停止，清单还显示 ⏳，看起来仍在跑。
     // 冻结在 abortAll 之后：轮末残留事件不得再改这份定格的执行记录。
@@ -603,7 +644,7 @@ export class ReplyCard implements ReplyCardSink {
             key: this.key,
             runId: this.runId,
             status,
-            note: status === "done" ? undefined : this.note,
+            note: this.note,
             body: sanitizeBody(this.body),
             title: this.title,
           }),
