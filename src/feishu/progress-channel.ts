@@ -152,3 +152,82 @@ export class ProgressChannel {
     }
   }
 }
+
+/**
+ * 单个文本元件通道（目前用于卡片顶部的子 agent 横幅，element_id: subagents）。
+ *
+ * 为什么不复用 ProgressChannel：那个通道带折叠面板标题、按 mode 开关状态，
+ * 横幅只是一个 markdown 元件，逻辑简单到不值得共享耦合。
+ */
+export class ElementTextChannel {
+  private readonly deps: ProgressChannelDeps;
+  private readonly elementId: string;
+  private source: (() => string) | undefined;
+  private last: string | null = null;
+
+  constructor(deps: ProgressChannelDeps, elementId: string) {
+    this.deps = deps;
+    this.elementId = elementId;
+  }
+
+  setSource(source: (() => string) | undefined): void {
+    if (!this.deps.enabled) return;
+    this.source = source;
+  }
+
+  snapshot(): string {
+    if (!this.source) return "";
+    try {
+      return this.source() ?? "";
+    } catch (e) {
+      debugLog("feishu.element.source_error", {
+        elementId: this.elementId,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      return "";
+    }
+  }
+
+  async tick(): Promise<void> {
+    if (!this.deps.enabled || !this.deps.cardId()) return;
+    await this.put(this.snapshot());
+  }
+
+  async flush(): Promise<void> {
+    await this.tick();
+  }
+
+  private async put(text: string) {
+    const content = text.trim() || " "; // 飞书不接受空内容，空横幅用一个空格占位
+    if (content === this.last) return;
+    const cardId = this.deps.cardId();
+    if (!cardId) return;
+    try {
+      const token = await this.deps.getToken();
+      const seq = this.deps.nextSequence();
+      const res = await fetch(
+        `${this.deps.baseUrl()}/open-apis/cardkit/v1/cards/${cardId}/elements/${this.elementId}/content`,
+        {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ content, sequence: seq, uuid: `${cardId}_${this.elementId}_${seq}` }),
+        },
+      );
+      if (!res.ok) {
+        debugLog("feishu.cardkit.element_error", {
+          elementId: this.elementId,
+          seq,
+          status: res.status,
+          body: (await res.text()).slice(0, 200),
+        });
+        return;
+      }
+      this.last = content;
+    } catch (e) {
+      debugLog("feishu.cardkit.element_throw", {
+        elementId: this.elementId,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+}

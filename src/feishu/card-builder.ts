@@ -59,6 +59,12 @@ export function buildCardKitCardJson(input: {
    * steps / smart 档清单可能很长，必须收起；action / timeout 档本来就一行，展开更直接。
    */
   progressCollapsed?: boolean;
+  /**
+   * 子 agent 横幅（element_id: subagents），放在进度区之前、正文之后的首行。
+   * - `undefined` = 不插入该元件（没开流式/没预留）
+   * - `""` = 插入空元件（此刻没人跑，但后面要 PUT 上去，元件必须先存在）
+   */
+  subagents?: string;
   /** 覆盖默认标题；续段用「回复（接上条）」交代上下文 */
   title?: string;
   streaming?: boolean;
@@ -93,11 +99,16 @@ export function buildCardKitCardJson(input: {
           elements: [progressMarkdown],
         };
   const elements: object[] = [];
+  // 子 agent 横幅：必须在建卡时就留位，CardKit 只能按 element_id 更新已存在的元件
+  const subagentElement = input.subagents === undefined
+    ? undefined
+    : { tag: "markdown", content: input.subagents.trim() || " ", element_id: "subagents" };
 
   if (running || input.status === "paused") {
     const parts: string[] = [];
     if (note) parts.push(note);
     parts.push(body || (running ? WAITING_TEXT : PAUSED_TEXT));
+    if (subagentElement) elements.push(subagentElement);
     if (progressElement) elements.push(progressElement);
     elements.push({
       tag: "markdown",
@@ -108,6 +119,7 @@ export function buildCardKitCardJson(input: {
       elements.push(buildStopButton(input.key, input.runId));
     }
   } else if (input.status === "done") {
+    if (subagentElement) elements.push(subagentElement);
     if (progressElement) elements.push(progressElement);
     elements.push({
       tag: "markdown",
@@ -118,6 +130,7 @@ export function buildCardKitCardJson(input: {
     const parts: string[] = [];
     if (note) parts.push(note);
     if (body) parts.push(body);
+    if (subagentElement) elements.push(subagentElement);
     if (progressElement) elements.push(progressElement);
     elements.push({
       tag: "markdown",

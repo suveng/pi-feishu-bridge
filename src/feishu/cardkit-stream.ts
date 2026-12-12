@@ -7,7 +7,7 @@
 import { buildCardKitCardJson, type ReplyCardStatus } from "./card-builder.ts";
 import { stripLocalImageMarkdown } from "./image-send.ts";
 import { stripLocalFileMarkdown } from "./file-send.ts";
-import { ProgressChannel } from "./progress-channel.ts";
+import { ElementTextChannel, ProgressChannel } from "./progress-channel.ts";
 import { byteLength } from "./progress-note.ts";
 import { sendOversizeProgressCard } from "./oversize-progress-card.ts";
 import { debugLog } from "./debug.ts";
@@ -51,6 +51,11 @@ export type CardKitStreamOptions = {
   progressEnabled?: boolean;
   /** 是否把清单收进折叠面板（默认 true；steps / smart 档收起，action / timeout 只有一行，不必收） */
   progressCollapsed?: boolean;
+  /**
+   * 是否在卡片上预留子 agent 横幅元件（element_id: subagents）。
+   * 建卡不留位，后面就 PUT 不上去（CardKit 只按 element_id 更新）。
+   */
+  subagentsEnabled?: boolean;
   /** 记录本 bot 发出的消息 id（供 groupAlsoOnReply） */
   onOutboundMessageId?: (messageId: string) => void;
 };
@@ -61,6 +66,9 @@ export class CardKitStream {
   private lastSent = "";
   /** 工具过程清单通道（内容 + 折叠面板标题） */
   private readonly progress: ProgressChannel;
+  /** 子 agent 横幅通道（单行文本） */
+  private readonly subagents: ElementTextChannel;
+  private readonly subagentsEnabled: boolean;
   private token: string | null = null;
   private tokenExpiry = 0;
   private sequence = 1;
@@ -106,6 +114,18 @@ export class CardKitStream {
     this.note = options?.note;
     this.progressEnabled = options?.progressEnabled === true;
     this.progressCollapsed = options?.progressCollapsed !== false;
+    this.subagentsEnabled = options?.subagentsEnabled === true;
+    this.subagents = new ElementTextChannel(
+      {
+        enabled: this.subagentsEnabled,
+        collapsed: false,
+        baseUrl: () => this.baseUrl(),
+        cardId: () => this.cardId ?? undefined,
+        getToken: () => this.getToken(),
+        nextSequence: () => ++this.sequence,
+      },
+      "subagents",
+    );
     this.progress = new ProgressChannel({
       enabled: this.progressEnabled,
       collapsed: this.progressCollapsed,
@@ -151,6 +171,8 @@ export class CardKitStream {
         progress: this.progressEnabled ? this.progress.snapshot().body : undefined,
         progressTitle: this.progress.snapshot().title,
         progressCollapsed: this.progressCollapsed,
+        // 子 agent 横幅同理：建卡即留位（此刻没人跑，内容是空白占位）
+        subagents: this.subagentsEnabled ? this.subagents.snapshot() : undefined,
         streaming: true,
         printFrequencyMs: this.printFrequencyMs,
         printStep: this.printStep,
@@ -252,9 +274,15 @@ export class CardKitStream {
     this.progress.setSource(source);
   }
 
+  /** 设置子 agent 横幅取数函数（没人跑时返回空串） */
+  setSubagentsSource(source: (() => string) | undefined): void {
+    this.subagents.setSource(source);
+  }
+
   private async tick() {
     if (!this.cardId || this.closed) return;
     await this.putContent(this.fullText);
+    if (this.subagentsEnabled) await this.subagents.tick();
     if (this.progressEnabled) await this.progress.tick();
   }
 
@@ -329,6 +357,7 @@ export class CardKitStream {
       if (firstClose) {
         await this.putContent(this.fullText);
         // 清单必须赶在关流式之前写：关掉 streaming_mode 后这条接口就不能再用了
+        if (this.subagentsEnabled) await this.subagents.flush();
         if (this.progressEnabled) await this.progress.flush();
         // 给客户端一点时间把剩余字符打完
         await sleep(Math.max(200, this.printFrequencyMs * 4));
@@ -419,6 +448,8 @@ export class CardKitStream {
       progress: this.progressEnabled ? this.progress.snapshot().body : undefined,
       progressTitle: this.progress.snapshot().title,
       progressCollapsed: this.progressCollapsed,
+      // 子 agent 横幅：完成即移除，收尾时多半已经是空的
+      subagents: this.subagentsEnabled ? this.subagents.snapshot() : undefined,
     });
     const updateRes = await withRetry(() =>
       fetch(`${this.baseUrl()}/open-apis/cardkit/v1/cards/${this.cardId}`, {

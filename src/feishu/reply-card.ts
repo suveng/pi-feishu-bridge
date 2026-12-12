@@ -12,6 +12,7 @@ import {
   type ReplyCardStatus,
 } from "./card-builder.ts";
 import { CardKitStream, type CardKitTarget } from "./cardkit-stream.ts";
+import { SubagentBanner } from "./subagent-banner.ts";
 import { ProgressTracker, progressNeedsElement } from "./progress-note.ts";
 import { resolveStreamOptions, type ReplyCardStreamOptions } from "./reply-card-options.ts";
 import { loadConfig } from "./config.ts";
@@ -128,6 +129,30 @@ function sanitizeBody(raw: string): string {
   return cleaned ? `${cleaned}\n\n${notice}` : notice;
 }
 
+/** 工具结果里的纯文本（subagent 异步返回里有 run id 与 asyncDir） */
+function extractToolResultText(result: unknown): string {
+  if (!result) return "";
+  if (typeof result === "string") return result;
+  if (typeof result !== "object") return "";
+  const content = (result as { content?: unknown }).content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => (part && typeof part === "object" && (part as any).type === "text" ? String((part as any).text ?? "") : ""))
+    .join("\n");
+}
+
+/** 消息正文纯文本（完成通知是文本消息） */
+function extractMessageText(message: unknown): string {
+  if (!message || typeof message !== "object") return "";
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => (part && typeof part === "object" && (part as any).type === "text" ? String((part as any).text ?? "") : ""))
+    .join("");
+}
+
 export class ReplyCard implements ReplyCardSink {
   readonly runId = randomUUID();
   private status: ReplyCardStatus = "running";
@@ -155,6 +180,8 @@ export class ReplyCard implements ReplyCardSink {
   private cardkit: CardKitStream | undefined;
   /** 工具执行过程清单；off 档也建一个但不能渲染，省得到处判空 */
   private readonly tracker: ProgressTracker;
+  /** 正在跑的子 agent；横幅只在流式卡上有元件，静态卡不展示 */
+  private readonly subagents = new SubagentBanner();
   /** 收尾后冻结：轮末还会来事件，不能再改清单，否则定格的执行记录会变 */
   private trackerFrozen = false;
   private readonly streamOpts: ReturnType<typeof resolveStreamOptions>;
@@ -219,6 +246,8 @@ export class ReplyCard implements ReplyCardSink {
           title: this.title,
           note: this.note,
           progressEnabled: progressNeedsElement(this.streamOpts.progressMode),
+          // 横幅跟着流式卡走：没流式就没预留元件，PUT 不上去
+          subagentsEnabled: true,
           // steps / smart 档清单有多行，收进折叠面板；action / timeout 档只有一行，展开更直接
           progressCollapsed:
             this.streamOpts.progressMode === "steps" || this.streamOpts.progressMode === "smart",
@@ -235,6 +264,8 @@ export class ReplyCard implements ReplyCardSink {
         title: this.tracker.renderTitle(),
         body: this.tracker.render() ?? "",
       }));
+      // 子 agent 横幅同理：靠 tick 刷「已跑 Ns」，事件本身不会再来
+      this.cardkit.setSubagentsSource(() => this.subagents.render());
       debugLog("feishu.reply_card.cardkit_ready", {
         key: this.key,
         runId: this.runId,
@@ -291,15 +322,20 @@ export class ReplyCard implements ReplyCardSink {
    * 卡片推送交给 CardKitStream 的 tick 定时器节流，避免工具密集切换时打爆卡片接口。
    */
   updateFromEvent(event: unknown) {
-    if (this.trackerFrozen || this.tracker.mode === "off") return;
     if (!event || typeof event !== "object") return;
-    const e = event as {
+    const ev = event as {
       type?: string;
       toolCallId?: string;
       toolName?: string;
       args?: unknown;
+      result?: unknown;
       isError?: boolean;
+      message?: unknown;
     };
+    // 子 agent 横幅不看 progressMode：它是另一条通道
+    this.trackSubagents(ev);
+    if (this.trackerFrozen || this.tracker.mode === "off") return;
+    const e = ev;
     if (e.type === "tool_execution_start") {
       this.tracker.start(String(e.toolCallId ?? ""), String(e.toolName ?? "tool"), e.args);
       debugLog("feishu.progress.tool_start", {
@@ -316,6 +352,37 @@ export class ReplyCard implements ReplyCardSink {
       return;
     }
     // 其余事件（text_delta / message_end 等）与过程清单无关
+  }
+
+  /**
+   * 维护子 agent 横幅。
+   *
+   * 数据只有两路：`subagent` 工具调用（派了谁）与完成通知（谁回来了）。
+   * 不订阅跨扩展事件总线 —— 飞书会话的扩展跑在各自的 loader 里，总线不互通。
+   */
+  private trackSubagents(event: {
+    type?: string;
+    toolCallId?: string;
+    toolName?: string;
+    args?: unknown;
+    result?: unknown;
+    isError?: boolean;
+    message?: unknown;
+  }) {
+    if (event.type === "tool_execution_start") {
+      if (event.toolName !== "subagent") return;
+      this.subagents.startFromToolArgs(String(event.toolCallId ?? ""), event.args);
+      return;
+    }
+    if (event.type === "tool_execution_end") {
+      if (event.toolName !== "subagent") return;
+      this.subagents.endTool(String(event.toolCallId ?? ""), extractToolResultText(event.result));
+      return;
+    }
+    if (event.type === "message_end") {
+      // 异步子 agent 跑完会以一条系统消息唤醒父会话，横幅据此收尾
+      this.subagents.completeFromText(extractMessageText(event.message));
+    }
   }
 
   append(delta: string) {
@@ -502,6 +569,8 @@ export class ReplyCard implements ReplyCardSink {
       });
     }
     this.trackerFrozen = true;
+    // 完成即移除：收尾时横幅必须归零，否则定格的终态卡上会挂着“正在跑”
+    this.subagents.clear();
 
     if (this.cardkit) {
       const mapped = status === "failed" ? "failed" : status === "stopped" ? "stopped" : "done";
