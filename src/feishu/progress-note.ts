@@ -8,6 +8,7 @@
  *
  * 五档展示（对应 progressMode 配置）：
  * - off     ：不展示，等价于改造前的行为
+ * - live    ：定高滚动视窗（思考流 + 最近几步 + 工具实时输出 + 过程旁白，超出从头部截断不拉长卡片）
  * - steps   ：累积清单，每行一个工具（✅/⏳/❌/⛔ + 工具名 + 命令 + 耗时）
  * - smart   ：精简版 steps —— 历史只留耗时 ≥1 分钟的步骤（最多 20 条），
  *             当前命令常驻最后一行，长命令每 30 秒才刷新一次耗时（省飞书 API 配额）
@@ -20,7 +21,7 @@ import { debugLog } from "./debug.ts";
 export const OVERSIZE_PROGRESS_BYTES = 8 * 1024;
 
 /** 过程展示档位 */
-export type ProgressMode = "off" | "steps" | "smart" | "action" | "timeout";
+export type ProgressMode = "off" | "live" | "steps" | "smart" | "action" | "timeout";
 
 /** smart 档：历史步骤最短耗时（秒）——短命令不留痕，只记住值得看的慢步骤 */
 export const SMART_HISTORY_SECONDS = 60;
@@ -47,6 +48,10 @@ export type ProgressStepDetail = {
   args: string;
   /** 工具出参（多行，已截断）；没抓到就是空 */
   output?: string;
+  /** 工具运行中的实时增量输出（保留尾部，来自 tool_execution_update） */
+  liveOutput?: string;
+  /** 实时输出递增版本号，供通道快速去重 */
+  outputRev?: number;
 };
 
 export type ProgressEntry = {
@@ -70,6 +75,10 @@ export type ProgressEntry = {
   argsFull?: string;
   /** 工具出参（已截断），同上 */
   output?: string;
+  /** 工具运行中的实时增量输出（保留尾部） */
+  liveOutput?: string;
+  /** 实时输出变更计数 */
+  outputRev?: number;
 };
 
 export type ProgressTrackerOptions = {
@@ -145,6 +154,15 @@ const PREFERRED_ARG_KEYS = [
 
 const MAX_ARGS_FULL = 800;
 const MAX_OUTPUT_FULL = 1200;
+const MAX_LIVE_OUTPUT_FULL = 1200;
+
+/** 多行尾部裁剪：保留最新输出（运行中实时日志用），头部超长标出省略量 */
+export function clipMultilineTail(text: string, maxChars: number): string {
+  const clean = text.replace(/\r\n/g, "\n").replace(/[ \t]+$/gm, "").trim();
+  if (clean.length <= maxChars) return clean;
+  const tail = clean.slice(clean.length - maxChars).replace(/^\n+/, "");
+  return `… 已省略前 ${clean.length - tail.length} 字\n${tail}`;
+}
 
 /** 多行裁剪：保留换行，超长在尾部标出省略量（不静默丢字） */
 export function clipMultiline(text: string, maxChars: number): string {
@@ -537,7 +555,7 @@ export class ProgressTracker {
     if (this.opts.mode === "off" || this.entries.length === 0) return undefined;
     // steps 档含多行代码块：引用块里再套 ``` 飞书会渲染坏，所以它不带引用前缀
     // （清单本来就在折叠面板里，边框已经足够区分）
-    if (this.opts.mode === "steps") return this.renderSteps(now);
+    if (this.opts.mode === "steps" || this.opts.mode === "live") return this.renderSteps(now);
     // 其余档位只有单行文本，统一加引用前缀与正文区分
     if (this.opts.mode === "smart") return quoteLines(this.renderSmart(now) ?? "") || undefined;
     if (this.opts.mode === "action") return quoteLines(this.renderAction(now) ?? "") || undefined;
@@ -644,6 +662,19 @@ export class ProgressTracker {
     return Math.floor(Math.max(0, ms) / step) * step;
   }
 
+  /**
+   * 更新工具运行中的实时输出（tool_execution_update / partialResult）。
+   * 保留尾部（最新日志），并递增 outputRev 方便面板通道去重。
+   */
+  updateOutput(toolCallId: string, text: string): void {
+    const entry = this.byId.get(toolCallId);
+    if (!entry || entry.endedAt != null || !text) return;
+    const clipped = clipMultilineTail(text, MAX_LIVE_OUTPUT_FULL);
+    if (!clipped || clipped === entry.liveOutput) return;
+    entry.liveOutput = clipped;
+    entry.outputRev = (entry.outputRev ?? 0) + 1;
+  }
+
   /** 记下工具出参（收尾卡详情面板用）。空文本直接忽略，别把面板撑满 */
   attachOutput(toolCallId: string, text: string): void {
     const entry = this.byId.get(toolCallId);
@@ -667,6 +698,8 @@ export class ProgressTracker {
         summary: entry.detail,
         args: entry.argsFull ?? entry.detail,
         output: entry.output,
+        liveOutput: entry.liveOutput,
+        outputRev: entry.outputRev,
       };
     });
   }

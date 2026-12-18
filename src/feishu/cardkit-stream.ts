@@ -10,6 +10,7 @@ import {
   type ReplyCardStatus,
 } from "./card-builder.ts";
 import type { ProgressStepDetail } from "./progress-note.ts";
+import type { ThinkingSummary } from "./live-viewport.ts";
 import { stripLocalImageMarkdown } from "./image-send.ts";
 import { stripLocalFileMarkdown } from "./file-send.ts";
 import { ElementTextChannel, ProgressChannel, StepPanelsChannel } from "./progress-channel.ts";
@@ -56,6 +57,14 @@ export type CardKitStreamOptions = {
   progressEnabled?: boolean;
   /** 是否把清单收进折叠面板（默认 true；steps / smart 档收起，action / timeout 只有一行，不必收） */
   progressCollapsed?: boolean;
+  /** 折叠面板建卡时是否默认展开（live 档为 true，展示定高滚动视窗） */
+  progressExpanded?: boolean;
+  /** 折叠面板是否启用圆角灰边框样式（live 档为 true） */
+  progressBordered?: boolean;
+  /** 过程正文推送最小间隔 ms（live 档防限频） */
+  progressMinBodyIntervalMs?: number;
+  /** 过程面板标题 PATCH 最小间隔 ms（live 档防限频） */
+  progressMinTitleIntervalMs?: number;
   /**
    * 是否在卡片上预留子 agent 横幅元件（element_id: subagents）。
    * 建卡不留位，后面就 PUT 不上去（CardKit 只按 element_id 更新）。
@@ -77,6 +86,8 @@ export class CardKitStream {
   private cardId: string | null = null;
   private fullText = "";
   private lastSent = "";
+  /** 折叠过程旁白后，正文区清空占位符（飞书拒绝空字符串，需用空格清空已发出的文本） */
+  private resetPlaceholder: string | null = null;
   /** 工具过程清单通道（内容 + 折叠面板标题） */
   private readonly progress: ProgressChannel;
   /** 子 agent 横幅通道（单行文本） */
@@ -100,6 +111,8 @@ export class CardKitStream {
   private readonly note?: string;
   private readonly progressEnabled: boolean;
   private readonly progressCollapsed: boolean;
+  private readonly progressExpanded: boolean;
+  private readonly progressBordered: boolean;
   private readonly onOutboundMessageId?: (messageId: string) => void;
   private readonly appId: string;
   private readonly appSecret: string;
@@ -129,6 +142,8 @@ export class CardKitStream {
     this.note = options?.note;
     this.progressEnabled = options?.progressEnabled === true;
     this.progressCollapsed = options?.progressCollapsed !== false;
+    this.progressExpanded = options?.progressExpanded === true;
+    this.progressBordered = options?.progressBordered === true;
     this.subagentsEnabled = options?.subagentsEnabled === true;
     this.subagents = new ElementTextChannel(
       {
@@ -148,6 +163,8 @@ export class CardKitStream {
       cardId: () => this.cardId ?? undefined,
       getToken: () => this.getToken(),
       nextSequence: () => ++this.sequence,
+      minBodyIntervalMs: options?.progressMinBodyIntervalMs,
+      minTitleIntervalMs: options?.progressMinTitleIntervalMs,
     });
     // 面板插在停止按钮之前：正文在上、过程在下，流式时正文不会被面板顶得乱跳
     this.stepPanelsChannel = options?.stepPanels
@@ -200,6 +217,8 @@ export class CardKitStream {
         progress: this.progressEnabled ? this.progress.snapshot().body : undefined,
         progressTitle: this.progress.snapshot().title,
         progressCollapsed: this.progressCollapsed,
+        progressExpanded: this.progressExpanded,
+        progressBordered: this.progressBordered,
         // 子 agent 横幅同理：建卡即留位（此刻没人跑，内容是空白占位）
         subagents: this.subagentsEnabled ? this.subagents.snapshot() : undefined,
         streaming: true,
@@ -285,12 +304,24 @@ export class CardKitStream {
   /** 同步攒字；建卡已在收到消息时提前触发，这里只保证未漏启动。 */
   append(delta: string): void {
     if (this.closed || this.failed || !delta) return;
+    this.resetPlaceholder = null;
     this.fullText += delta;
     void this.startImmediately();
   }
 
+  /**
+   * 清空当前正文流缓冲（live 模式下将「调用工具前的过程旁白」归入过程视窗后调用）。
+   * 仅当此前已向飞书推过正文时才写入空格占位，避免发出无意义的 PUT。
+   */
+  resetContent(placeholder = " "): void {
+    if (this.closed || this.failed) return;
+    this.fullText = "";
+    this.resetPlaceholder = this.lastSent.trim() ? placeholder : null;
+  }
+
   ensureFinal(text: string): void {
     if (!text) return;
+    this.resetPlaceholder = null;
     if (!this.fullText.trim() || text.length >= this.fullText.length) {
       this.fullText = text;
     }
@@ -328,8 +359,9 @@ export class CardKitStream {
   /** 写入正文元件（全量文本）；sequence 与进度通道共享同一个递增计数器 */
   private async putContent(raw: string) {
     // 本地图片/文件语法必须先降级：卡片只认 image_key，传本地路径会让整张卡更新被拒（200570）
-    const text = stripLocalFileMarkdown(stripLocalImageMarkdown(raw));
-    if (!this.cardId || text === this.lastSent) return;
+    const stripped = stripLocalFileMarkdown(stripLocalImageMarkdown(raw));
+    const text = stripped || this.resetPlaceholder || "";
+    if (!this.cardId || !text || text === this.lastSent) return;
     try {
       const t = await this.getToken();
       const seq = ++this.sequence;
@@ -354,6 +386,7 @@ export class CardKitStream {
         return;
       }
       this.lastSent = text;
+      if (stripped) this.resetPlaceholder = null;
     } catch (e) {
       debugLog("feishu.cardkit.update_throw", {
         error: e instanceof Error ? e.message : String(e),
@@ -374,6 +407,7 @@ export class CardKitStream {
     finalStatus: CardKitCardStatus = "done",
     note?: string,
     steps?: ProgressStepDetail[],
+    thinking?: ThinkingSummary,
   ): Promise<void> {
     if (finalText) this.ensureFinal(finalText);
     if (this.interval) {
@@ -405,7 +439,7 @@ export class CardKitStream {
       }
       // putFinalCard 失败意味着卡片会永远停在「回复中」，补一条只带清单的消息
       // steps 必须一路传到底：终态卡上「执行过程」就靠它渲染，漏传等于过程凭空消失
-      if (!(await this.putFinalCard(finalStatus, note, steps))) {
+      if (!(await this.putFinalCard(finalStatus, note, steps, thinking))) {
         await this.sendOversizeFallback(finalStatus);
       }
     } catch (e) {
@@ -424,9 +458,10 @@ export class CardKitStream {
     finalStatus: CardKitCardStatus,
     note?: string,
     steps?: ProgressStepDetail[],
+    thinking?: ThinkingSummary,
   ): Promise<void> {
     try {
-      if (!(await this.putFinalCard(finalStatus, note, steps))) {
+      if (!(await this.putFinalCard(finalStatus, note, steps, thinking))) {
         await this.sendOversizeFallback(finalStatus);
       }
     } catch (e) {
@@ -479,6 +514,7 @@ export class CardKitStream {
     finalStatus: CardKitCardStatus,
     note?: string,
     steps?: ProgressStepDetail[],
+    thinking?: ThinkingSummary,
   ): Promise<boolean> {
     if (!this.cardId) return false;
     const t = await withRetry(() => this.getToken(), {
@@ -497,8 +533,10 @@ export class CardKitStream {
       progress: this.progressEnabled ? this.progress.snapshot().body : undefined,
       progressTitle: this.progress.snapshot().title,
       progressCollapsed: this.progressCollapsed,
+      progressBordered: this.progressBordered,
       // 每步入参 / 出参：收尾卡里能点开看全，运行中做不到（CardKit 不能新增元件）
       steps,
+      thinking,
       // 子 agent 横幅：完成即移除，收尾时多半已经是空的
       subagents: this.subagentsEnabled ? this.subagents.snapshot() : undefined,
     });

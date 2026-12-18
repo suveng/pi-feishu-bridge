@@ -298,3 +298,49 @@ test("步骤超上限时：耗时长 + 体积大的入选，展示仍按时间�
   assert.match(tail.content, /另有 2 步未显示/);
   assert.match(tail.content, /合计 150ms/);
 });
+
+test("工具运行中收到 tool_execution_update 时流式更新 st_1_out 且不覆盖整个面板", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: FetchCall[] = [];
+  const channel = new StepPanelsChannel({
+    enabled: true,
+    collapsed: false,
+    baseUrl: () => "https://open.feishu.cn",
+    cardId: () => "card-1",
+    getToken: async () => "t",
+    nextSequence: () => 1,
+    insertBefore: () => "content",
+    liveOutputIntervalMs: 0,
+    runningElapsedStepSeconds: 5,
+  });
+  globalThis.fetch = stubFetch(calls) as typeof fetch;
+  try {
+    const steps = [step({ running: true, ms: 0 })];
+    channel.setSource(() => steps);
+    await channel.tick();
+    calls.length = 0;
+
+    steps[0] = step({
+      running: true,
+      ms: 6000,
+      liveOutput: "running test 1...\nrunning test 2...",
+      outputRev: 1,
+    });
+    await channel.tick();
+
+    const livePut = calls.find((c) => c.url.includes("/elements/st_1_out/content"));
+    assert.ok(livePut, "应对 st_1_out 发起流式 PUT");
+    assert.equal(livePut!.init?.method, "PUT");
+    assert.match(JSON.parse(String(livePut!.init?.body)).content, /running test 2/);
+
+    const titlePatch = calls.find((c) => c.url.endsWith("/elements/st_1") && c.init?.method === "PATCH");
+    assert.ok(titlePatch, "应对 st_1 发起 PATCH 更新运行耗时");
+    const partial = JSON.parse(JSON.parse(String(titlePatch!.init?.body)).partial_element);
+    assert.match(partial.header.title.content, /进行中 5\.0s/);
+
+    const fullReplace = calls.find((c) => c.url.endsWith("/elements/st_1") && c.init?.method === "PUT");
+    assert.equal(fullReplace, undefined, "运行中不得整块 PUT 面板，防止打断用户手动展开");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

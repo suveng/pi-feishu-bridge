@@ -14,6 +14,7 @@ import {
 import { CardKitStream, type CardKitTarget } from "./cardkit-stream.ts";
 import { SubagentBanner } from "./subagent-banner.ts";
 import { ProgressTracker, progressNeedsElement } from "./progress-note.ts";
+import { LiveViewport } from "./live-viewport.ts";
 import { resolveStreamOptions, type ReplyCardStreamOptions } from "./reply-card-options.ts";
 import { loadConfig } from "./config.ts";
 import { debugLog } from "./debug.ts";
@@ -136,6 +137,9 @@ function sanitizeBody(raw: string): string {
   return cleaned ? `${cleaned}\n\n${notice}` : notice;
 }
 
+/** 提问类工具：调用前正文需要留在原卡上供用户对照答题，绝不能折叠进过程视窗 */
+const ASK_TOOL_NAMES = new Set(["feishu_ask", "ask_user_question"]);
+
 /** 工具结果里的纯文本（subagent 异步返回里有 run id 与 asyncDir） */
 function extractToolResultText(result: unknown): string {
   if (!result) return "";
@@ -187,6 +191,10 @@ export class ReplyCard implements ReplyCardSink {
   private cardkit: CardKitStream | undefined;
   /** 工具执行过程清单；off 档也建一个但不能渲染，省得到处判空 */
   private readonly tracker: ProgressTracker;
+  /** live 档定高滚动视窗（思考流 + 最近几步 + 工具实时输出 + 过程旁白） */
+  private readonly liveViewport: LiveViewport | undefined;
+  /** 非 live 模式下跨工具轮次的段落分隔标记，避免多轮中间文本直接粘连 */
+  private needsParagraphBreak = false;
   /** steps 档是否走「每步一个折叠面板」通道（体积超限会回落成 false） */
   private stepsAsPanels: boolean;
   /** 正在跑的子 agent；横幅只在流式卡上有元件，静态卡不展示 */
@@ -218,6 +226,7 @@ export class ReplyCard implements ReplyCardSink {
     this.transport = transport;
     this.streamOpts = resolveStreamOptions(streamOptions);
     this.stepsAsPanels = this.streamOpts.progressMode === "steps";
+    this.liveViewport = this.streamOpts.progressMode === "live" ? new LiveViewport() : undefined;
     this.tracker = new ProgressTracker({
       mode: this.streamOpts.progressMode,
       maxLines: this.streamOpts.progressMaxLines,
@@ -227,6 +236,7 @@ export class ReplyCard implements ReplyCardSink {
 
   /** 当前过程清单文本（停止回调里要把同样的内容放回响应卡，否则清单会闪没） */
   get progressText(): string {
+    if (this.liveViewport) return this.liveViewport.renderBody(this.tracker.stepDetails());
     return this.tracker.render() ?? "";
   }
 
@@ -275,7 +285,12 @@ export class ReplyCard implements ReplyCardSink {
           subagentsEnabled: true,
           // steps / smart 档清单有多行，收进折叠面板；action / timeout 档只有一行，展开更直接
           // steps 档不用外层折叠面板了（每步自己就是一个面板），smart 档仍然收起来
-          progressCollapsed: this.streamOpts.progressMode === "smart",
+          // live 档用单个默认展开的带边框折叠面板承载定高滚动视窗
+          progressCollapsed: this.streamOpts.progressMode === "smart" || this.streamOpts.progressMode === "live",
+          progressExpanded: this.streamOpts.progressMode === "live",
+          progressBordered: this.streamOpts.progressMode === "live",
+          progressMinBodyIntervalMs: this.streamOpts.progressMode === "live" ? 250 : 0,
+          progressMinTitleIntervalMs: this.streamOpts.progressMode === "live" ? 1000 : 0,
           onOutboundMessageId: (id) => {
             this.segmentMessageId = id;
             this.transport.rememberOutboundMessageId?.(id);
@@ -287,10 +302,21 @@ export class ReplyCard implements ReplyCardSink {
       // title 是折叠面板收起后唯一能看到的一行，必须跟 body 一起取。
       // steps 档：清单已经由每步折叠面板逐条画上去，markdown 元件留空省体积；
       // 面板通道被体积上限打回时 stepsAsPanels 置 false，这里自动退回清单文本。
-      this.cardkit.setProgressSource(() => ({
-        title: this.tracker.renderTitle(),
-        body: this.stepsAsPanels ? "" : (this.tracker.render() ?? ""),
-      }));
+      if (this.liveViewport) {
+        const viewport = this.liveViewport;
+        this.cardkit.setProgressSource(() => {
+          const steps = this.tracker.stepDetails();
+          return {
+            title: viewport.renderTitle(steps),
+            body: viewport.renderBody(steps),
+          };
+        });
+      } else {
+        this.cardkit.setProgressSource(() => ({
+          title: this.tracker.renderTitle(),
+          body: this.stepsAsPanels ? "" : (this.tracker.render() ?? ""),
+        }));
+      }
       // 子 agent 横幅同理：靠 tick 刷「已跑 Ns」，事件本身不会再来
       this.cardkit.setStepPanelsSource(() => this.tracker.stepDetails());
       this.cardkit.setSubagentsSource(() => this.subagents.render());
@@ -357,23 +383,75 @@ export class ReplyCard implements ReplyCardSink {
       toolName?: string;
       args?: unknown;
       result?: unknown;
+      partialResult?: unknown;
       isError?: boolean;
       message?: unknown;
+      assistantMessageEvent?: {
+        type?: string;
+        delta?: string;
+        contentIndex?: number;
+        partial?: { content?: Array<{ name?: unknown }> };
+      };
     };
     // 子 agent 横幅与底部指标都不看 progressMode：它们是另一条通道
     this.trackSubagents(ev);
     this.captureMetrics(ev);
     if (this.trackerFrozen || this.tracker.mode === "off") return;
     const e = ev;
+    if (e.type === "message_update" && this.liveViewport) {
+      const ame = e.assistantMessageEvent;
+      if (ame?.type === "thinking_start") {
+        this.liveViewport.onThinkingStart();
+        return;
+      }
+      if (ame?.type === "thinking_delta" && typeof ame.delta === "string" && ame.delta) {
+        this.liveViewport.onThinkingDelta(ame.delta);
+        return;
+      }
+      if (ame?.type === "thinking_end") {
+        this.liveViewport.onThinkingEnd();
+        return;
+      }
+      if (ame?.type === "toolcall_start") {
+        const idx = typeof ame.contentIndex === "number" ? ame.contentIndex : -1;
+        const rawName = idx >= 0 ? ame.partial?.content?.[idx]?.name : undefined;
+        const toolName = typeof rawName === "string" && rawName.trim() ? rawName.trim() : undefined;
+        this.liveViewport.onToolCallPreparing(toolName);
+        if (toolName && !ASK_TOOL_NAMES.has(toolName)) {
+          this.foldPreToolNarration();
+        }
+        return;
+      }
+      if (ame?.type === "text_start") {
+        this.liveViewport.clearToolCallPreparing();
+        this.liveViewport.onThinkingEnd();
+        return;
+      }
+      return;
+    }
     if (e.type === "tool_execution_start") {
-      this.tracker.start(String(e.toolCallId ?? ""), String(e.toolName ?? "tool"), e.args);
+      const toolName = String(e.toolName ?? "tool");
+      this.liveViewport?.clearToolCallPreparing();
+      this.liveViewport?.onThinkingEnd();
+      if (this.liveViewport) {
+        if (!ASK_TOOL_NAMES.has(toolName)) this.foldPreToolNarration();
+      } else if (this.body.trim()) {
+        this.needsParagraphBreak = true;
+      }
+      this.tracker.start(String(e.toolCallId ?? ""), toolName, e.args);
       debugLog("feishu.progress.tool_start", {
         key: this.key,
         runId: this.runId,
         toolCallId: e.toolCallId,
-        toolName: e.toolName,
+        toolName,
         steps: this.tracker.size,
       });
+      return;
+    }
+    if (e.type === "tool_execution_update") {
+      const id = String(e.toolCallId ?? "");
+      const partial = extractToolResultText(e.partialResult);
+      if (id && partial) this.tracker.updateOutput(id, partial);
       return;
     }
     if (e.type === "tool_execution_end") {
@@ -427,9 +505,31 @@ export class ReplyCard implements ReplyCardSink {
 
   append(delta: string) {
     if (this.status !== "running" || !delta) return;
+    if (this.needsParagraphBreak) {
+      this.needsParagraphBreak = false;
+      if (this.body && !this.body.endsWith("\n\n") && !delta.startsWith("\n")) {
+        const sep = this.body.endsWith("\n") ? "\n" : "\n\n";
+        this.body += sep;
+        this.segmentDeltaChars += sep.length;
+        this.cardkit?.append(sep);
+      }
+    }
     this.body += delta;
     this.segmentDeltaChars += delta.length;
     this.cardkit?.append(delta);
+  }
+
+  /**
+   * live 模式：把「调用工具前的中间旁白」从正文区收进过程视窗，
+   * 避免多轮工具前的说明（如 "Let me verify..."）粘连并拉长正文。
+   */
+  private foldPreToolNarration() {
+    if (!this.liveViewport || this.status !== "running") return;
+    if (!this.body.trim()) return;
+    this.liveViewport.addNarration(this.body, this.tracker.size);
+    this.body = "";
+    this.segmentDeltaChars = 0;
+    this.cardkit?.resetContent();
   }
 
   /**
@@ -554,7 +654,13 @@ export class ReplyCard implements ReplyCardSink {
   }
 
   async completeWithAnswer(answer: string) {
-    this.ensureFinal(answer || "（无内容）");
+    const effective =
+      answer && answer !== "No response."
+        ? answer
+        : this.body.trim()
+          ? this.body
+          : this.liveViewport?.foldedNarrationFallback || answer || "（无内容）";
+    this.ensureFinal(effective);
     await this.finishFinal("done", undefined);
   }
 
@@ -638,6 +744,8 @@ export class ReplyCard implements ReplyCardSink {
       });
     }
     this.trackerFrozen = true;
+    this.liveViewport?.finish();
+    const thinking = this.liveViewport?.finalThinkingSummary();
     // 完成即移除：收尾时横幅必须归零，否则定格的终态卡上会挂着“正在跑”
     this.subagents.clear();
 
@@ -645,11 +753,11 @@ export class ReplyCard implements ReplyCardSink {
       const mapped = status === "failed" ? "failed" : status === "stopped" ? "stopped" : "done";
       if (wasPaused) {
         // 暂停时就已经收过尾（streaming 已关），这里只需再刷一次 header/正文
-        await this.cardkit.updateFinal(mapped, this.note, this.tracker.stepDetails());
+        await this.cardkit.updateFinal(mapped, this.note, this.tracker.stepDetails(), thinking);
         return;
       }
       // 同一张 CardKit 卡上关闭流式并更新 header（回复/已停止/出错了）
-      await this.cardkit.close(this.body, mapped, this.note, this.tracker.stepDetails());
+      await this.cardkit.close(this.body, mapped, this.note, this.tracker.stepDetails(), thinking);
       return;
     }
 
