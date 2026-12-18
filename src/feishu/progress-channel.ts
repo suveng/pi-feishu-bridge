@@ -10,7 +10,12 @@
  * 「进度怎么发」的元件定位、去重、节流都在这里。
  */
 import { debugLog } from "./debug.ts";
-import { buildStepPanel } from "./card-builder.ts";
+import {
+  buildStepLiveOutputContent,
+  buildStepPanel,
+  buildStepPanelTitle,
+  stepPanelOutputElementId,
+} from "./card-builder.ts";
 import type { ProgressStepDetail } from "./progress-note.ts";
 
 export type ProgressSnapshot = { title: string; body: string };
@@ -26,6 +31,10 @@ export type ProgressChannelDeps = {
   getToken: () => Promise<string>;
   /** 取下一个严格递增的 sequence —— 全卡共享，两个元件与正文都从它取号 */
   nextSequence: () => number;
+  /** 正文元件推送最小间隔 ms（默认 0 不额外限流；live 档建议 250ms 避开卡片限频） */
+  minBodyIntervalMs?: number;
+  /** 折叠面板标题 PATCH 最小间隔 ms（默认 0 不额外限流；live 档建议 1000ms） */
+  minTitleIntervalMs?: number;
 };
 
 export class ProgressChannel {
@@ -34,6 +43,8 @@ export class ProgressChannel {
   /** 去重键用「实际发出去的 content」：原文可能带空白，用原文比较会重复发送 */
   private lastBody: string | null = null;
   private lastTitle: string | null = null;
+  private lastBodyAt = 0;
+  private lastTitleAt = 0;
 
   constructor(deps: ProgressChannelDeps) {
     this.deps = deps;
@@ -64,11 +75,11 @@ export class ProgressChannel {
   }
 
   /** 推送最新快照；内容与标题各走一条接口，各自去重 */
-  async tick(): Promise<void> {
+  async tick(force = false): Promise<void> {
     if (!this.deps.enabled || !this.deps.cardId()) return;
     const snap = this.snapshot();
-    await this.putBody(snap.body);
-    await this.patchTitle(snap.title);
+    await this.putBody(snap.body, force);
+    await this.patchTitle(snap.title, force);
   }
 
   /**
@@ -76,12 +87,16 @@ export class ProgressChannel {
    * 关掉 streaming_mode 后内容接口就不能再用了，此刻不推就永远推不上去。
    */
   async flush(): Promise<void> {
-    await this.tick();
+    await this.tick(true);
   }
 
-  private async putBody(text: string) {
+  private async putBody(text: string, force = false) {
     const content = text.trim() || " "; // 飞书不接受空内容，空清单用一个空格占位
     if (content === this.lastBody) return;
+    const minInterval = this.deps.minBodyIntervalMs ?? 0;
+    if (!force && minInterval > 0 && this.lastBodyAt > 0 && Date.now() - this.lastBodyAt < minInterval) {
+      return;
+    }
     const cardId = this.deps.cardId();
     if (!cardId) return;
     try {
@@ -104,6 +119,7 @@ export class ProgressChannel {
         return;
       }
       this.lastBody = content;
+      this.lastBodyAt = Date.now();
     } catch (e) {
       debugLog("feishu.cardkit.progress_throw", {
         error: e instanceof Error ? e.message : String(e),
@@ -115,10 +131,14 @@ export class ProgressChannel {
    * 改折叠面板标题。
    * 注意 `partial_element` 是 **JSON 字符串**（官方文档示例未转义，直接传对象会报错）。
    */
-  private async patchTitle(title: string) {
+  private async patchTitle(title: string, force = false) {
     if (!this.deps.collapsed) return; // 没折叠面板就没标题可改
     const content = title.trim();
     if (!content || content === this.lastTitle) return;
+    const minInterval = this.deps.minTitleIntervalMs ?? 0;
+    if (!force && minInterval > 0 && this.lastTitleAt > 0 && Date.now() - this.lastTitleAt < minInterval) {
+      return;
+    }
     const cardId = this.deps.cardId();
     if (!cardId) return;
     try {
@@ -147,6 +167,7 @@ export class ProgressChannel {
         return;
       }
       this.lastTitle = content;
+      this.lastTitleAt = Date.now();
     } catch (e) {
       debugLog("feishu.cardkit.progress_title_throw", {
         error: e instanceof Error ? e.message : String(e),
@@ -244,6 +265,10 @@ export type StepPanelsDeps = ProgressChannelDeps & {
   insertBefore: () => string | undefined;
   /** 最多建几个面板（默认 12：卡片 30KB / 200 元件的上限留余量） */
   maxPanels?: number;
+  /** 运行中实时输出流的最小推送间隔 ms（默认 600ms，避免工具高吞吐刷爆卡片接口） */
+  liveOutputIntervalMs?: number;
+  /** 运行中面板标题耗时的量化刷新粒度秒数（默认 5 秒） */
+  runningElapsedStepSeconds?: number;
   /** 面板通道彻底不可用时回调，调用方要退回 markdown 清单 */
   onDisabled?: (reason: string) => void;
 };
@@ -262,11 +287,18 @@ export type StepPanelsDeps = ProgressChannelDeps & {
 export class StepPanelsChannel {
   private readonly deps: StepPanelsDeps;
   private readonly maxPanels: number;
+  private readonly liveOutputIntervalMs: number;
+  private readonly runningElapsedStepMs: number;
   private source: (() => ProgressStepDetail[]) | undefined;
   /** 已建出的面板个数（恒等于 steps 的前缀长度） */
   private added = 0;
   /** 已定格成终态的面板下标（不再重复 PUT） */
   private readonly settled = new Set<number>();
+  /** 每个运行中面板上次推送的实时输出版本号与时间戳 */
+  private readonly lastLiveRev = new Map<number, number>();
+  private readonly lastLiveSentAt = new Map<number, number>();
+  /** 每个运行中面板上次 PATCH 标题的量化耗时（ms） */
+  private readonly lastPatchedElapsedMs = new Map<number, number>();
   private disabled = false;
   private inFlight = false;
   /** 连续失败次数：连错两次就不再死刷，退回 markdown 清单 */
@@ -275,6 +307,8 @@ export class StepPanelsChannel {
   constructor(deps: StepPanelsDeps) {
     this.deps = deps;
     this.maxPanels = Math.max(1, deps.maxPanels ?? 12);
+    this.liveOutputIntervalMs = Math.max(0, deps.liveOutputIntervalMs ?? 600);
+    this.runningElapsedStepMs = Math.max(1, deps.runningElapsedStepSeconds ?? 5) * 1000;
   }
 
   get enabled(): boolean {
@@ -301,17 +335,116 @@ export class StepPanelsChannel {
         const index = this.added;
         if (!(await this.addPanel(index, steps[index]))) return;
         this.added += 1;
+        if (steps[index].running && steps[index].outputRev) {
+          this.lastLiveRev.set(index, steps[index].outputRev!);
+          this.lastLiveSentAt.set(index, Date.now());
+        }
         if (!steps[index].running) this.settled.add(index);
       }
       for (let index = 0; index < this.added; index += 1) {
         if (this.settled.has(index)) continue;
         const step = steps[index];
-        if (!step || step.running) continue;
+        if (!step) continue;
+        if (step.running) {
+          await this.updateRunningPanel(index, step);
+          continue;
+        }
         if (!(await this.replacePanel(index, step))) return;
         this.settled.add(index);
+        this.lastLiveRev.delete(index);
+        this.lastLiveSentAt.delete(index);
+        this.lastPatchedElapsedMs.delete(index);
       }
     } finally {
       this.inFlight = false;
+    }
+  }
+
+  /**
+   * 运行中增量刷新：
+   * - 实时输出（tool_execution_update）走 PUT /elements/st_N_out/content（原生流式、不重置展开态）
+   * - 耗时变化按量化步长走 PATCH /elements/st_N 改标题（不重置展开态）
+   * 任一请求失败仅记日志，不拖垮整体步骤面板通道。
+   */
+  private async updateRunningPanel(index: number, step: ProgressStepDetail): Promise<void> {
+    const cardId = this.deps.cardId();
+    if (!cardId) return;
+    const id = panelElementId(index);
+    const now = Date.now();
+
+    const rev = step.outputRev ?? 0;
+    const lastRev = this.lastLiveRev.get(index) ?? 0;
+    const lastSentAt = this.lastLiveSentAt.get(index) ?? 0;
+    if (rev > lastRev && (lastSentAt === 0 || now - lastSentAt >= this.liveOutputIntervalMs)) {
+      const outId = stepPanelOutputElementId(id);
+      const content = buildStepLiveOutputContent(step.liveOutput);
+      try {
+        const token = await this.deps.getToken();
+        const seq = this.deps.nextSequence();
+        const res = await fetch(
+          `${this.deps.baseUrl()}/open-apis/cardkit/v1/cards/${cardId}/elements/${outId}/content`,
+          {
+            method: "PUT",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ content, sequence: seq, uuid: `${cardId}_${outId}_${seq}` }),
+          },
+        );
+        if (res.ok) {
+          this.lastLiveRev.set(index, rev);
+          this.lastLiveSentAt.set(index, now);
+        } else {
+          debugLog("feishu.cardkit.step_live_output_error", {
+            elementId: outId,
+            seq,
+            status: res.status,
+            body: (await res.text()).slice(0, 200),
+          });
+        }
+      } catch (e) {
+        debugLog("feishu.cardkit.step_live_output_throw", {
+          elementId: outId,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+
+    const quantized = Math.floor(Math.max(0, step.ms) / this.runningElapsedStepMs) * this.runningElapsedStepMs;
+    const prevElapsed = this.lastPatchedElapsedMs.get(index) ?? 0;
+    if (quantized >= this.runningElapsedStepMs && quantized > prevElapsed) {
+      const title = buildStepPanelTitle(step, quantized);
+      try {
+        const token = await this.deps.getToken();
+        const seq = this.deps.nextSequence();
+        const res = await fetch(
+          `${this.deps.baseUrl()}/open-apis/cardkit/v1/cards/${cardId}/elements/${id}`,
+          {
+            method: "PATCH",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              partial_element: JSON.stringify({
+                header: { title: { tag: "markdown", content: title } },
+              }),
+              sequence: seq,
+              uuid: `${cardId}_${id}_t_${seq}`,
+            }),
+          },
+        );
+        if (res.ok) {
+          this.lastPatchedElapsedMs.set(index, quantized);
+        } else {
+          debugLog("feishu.cardkit.step_title_patch_error", {
+            elementId: id,
+            seq,
+            status: res.status,
+            body: (await res.text()).slice(0, 200),
+          });
+        }
+      } catch (e) {
+        debugLog("feishu.cardkit.step_title_patch_throw", {
+          elementId: id,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
     }
   }
 

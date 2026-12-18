@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PI_SOURCE, loadBaseConfig, setRuntimeSource } from "../src/feishu/config.ts";
+import { parseRuntimeConfigValue } from "../src/feishu/runtime-config.ts";
 
 /** 在临时实例目录里写一份 config.pi.json，并让配置读取指向它 */
 function withConfig(raw: Record<string, unknown>) {
@@ -43,6 +44,15 @@ test("TC-BRIDGE-PROGRESS-04 行数上限与超时秒数一并读取", () => {
     const cfg = withConfig({ progressMode: "action", progressMaxLines: 12, progressTimeoutSeconds: 45 });
     assert.equal(cfg?.progressMaxLines, 12);
     assert.equal(cfg?.progressTimeoutSeconds, 45);
+  } finally {
+    setRuntimeSource(PI_SOURCE);
+  }
+});
+
+test("TC-BRIDGE-PROGRESS-05 live 档位在 config.pi.json 与 /config 运行时校验中均被接受", () => {
+  try {
+    assert.equal(withConfig({ progressMode: "live" })?.progressMode, "live");
+    assert.deepEqual(parseRuntimeConfigValue("progressMode", "live"), { ok: true, value: "live" });
   } finally {
     setRuntimeSource(PI_SOURCE);
   }

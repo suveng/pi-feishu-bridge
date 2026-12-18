@@ -19,6 +19,7 @@ const WAITING_TEXT = "正在回复…";
 const PAUSED_TEXT = "（已暂停，等你在选择题卡片上作答）";
 
 import { byteLength, formatDuration, type ProgressStepDetail } from "./progress-note.ts";
+import type { ThinkingSummary } from "./live-viewport.ts";
 
 /** 收尾卡「执行详情」最多展开几个面板：卡片 JSON 有 30KB 上限，别把自己撑爆 */
 const MAX_STEP_PANELS = 6;
@@ -27,6 +28,27 @@ const FENCE = "```";
 /** 单步入参 / 出参在面板里的字符上限（比 ProgressEntry 里的更紧，留余量给其它元件） */
 const PANEL_ARGS_CHARS = 500;
 const PANEL_OUTPUT_CHARS = 600;
+
+/** 单步面板标题（运行中带量化耗时，结束后带最终耗时） */
+export function buildStepPanelTitle(step: ProgressStepDetail, elapsedMs?: number): string {
+  const icon = step.aborted ? "⛔" : step.running ? "⏳" : step.awaiting ? "🛰" : step.ok ? "✅" : "❌";
+  const summary = clip(step.summary || step.args.split("\n")[0] || "", 60);
+  const runningCost = elapsedMs != null && elapsedMs >= 1000 ? `进行中 ${formatDuration(elapsedMs)}` : "进行中";
+  const cost = step.running || step.awaiting ? runningCost : formatDuration(step.ms);
+  return `${icon} **${step.toolName}**${summary ? `  ${summary}` : ""} · ${cost}`;
+}
+
+/** 单步运行中实时输出区的 markdown 文本（供 PUT /elements/:id_out/content 流式刷新） */
+export function buildStepLiveOutputContent(liveOutput?: string): string {
+  const trimmed = clip((liveOutput ?? "").trim(), PANEL_OUTPUT_CHARS);
+  if (!trimmed) return "<font color='grey'>（运行中，等待输出…）</font>";
+  return `**实时输出**\n${FENCE}\n${trimmed}\n${FENCE}`;
+}
+
+/** 单步面板的实时输出子元件 ID */
+export function stepPanelOutputElementId(elementId: string): string {
+  return `${elementId}_out`;
+}
 
 /**
  * 单步执行详情折叠面板（CardKit 2.0）。
@@ -39,15 +61,21 @@ export function buildStepPanel(
   now: number = Date.now(),
   elementId?: string,
 ): object {
-  const icon = step.aborted ? "⛔" : step.running ? "⏳" : step.awaiting ? "🛰" : step.ok ? "✅" : "❌";
-  const cost = formatDuration(step.running || step.awaiting ? Math.max(0, now - 0) : step.ms);
-  const summary = clip(step.summary || step.args.split("\n")[0] || "", 60);
-  const title = `${icon} **${step.toolName}**${summary ? `  ${summary}` : ""} · ${step.running || step.awaiting ? "进行中" : formatDuration(step.ms)}`;
+  void now;
+  const title = buildStepPanelTitle(step);
   const elements: object[] = [];
   const args = clip(step.args.trim(), PANEL_ARGS_CHARS);
   if (args) elements.push({ tag: "markdown", content: `**入参**\n${FENCE}\n${args}\n${FENCE}` });
-  const output = clip((step.output ?? "").trim(), PANEL_OUTPUT_CHARS);
-  if (output) elements.push({ tag: "markdown", content: `**出参**\n${FENCE}\n${output}\n${FENCE}` });
+  if (elementId && step.running) {
+    elements.push({
+      tag: "markdown",
+      element_id: stepPanelOutputElementId(elementId),
+      content: buildStepLiveOutputContent(step.liveOutput),
+    });
+  } else {
+    const output = clip((step.output ?? "").trim(), PANEL_OUTPUT_CHARS);
+    if (output) elements.push({ tag: "markdown", content: `**出参**\n${FENCE}\n${output}\n${FENCE}` });
+  }
   if (elements.length === 0) elements.push({ tag: "markdown", content: "（没有记录到入参 / 出参）" });
   return {
     tag: "collapsible_panel",
@@ -158,6 +186,10 @@ export function buildCardKitCardJson(input: {
    * steps / smart 档清单可能很长，必须收起；action / timeout 档本来就一行，展开更直接。
    */
   progressCollapsed?: boolean;
+  /** 折叠面板建卡时是否默认展开（默认 false；live 档为 true，展示定高滚动视窗） */
+  progressExpanded?: boolean;
+  /** 折叠面板是否使用带圆角灰边框的紧凑卡片样式（live 档开启） */
+  progressBordered?: boolean;
   /**
    * 子 agent 横幅（element_id: subagents），放在进度区之前、正文之后的首行。
    * - `undefined` = 不插入该元件（没开流式/没预留）
@@ -168,6 +200,8 @@ export function buildCardKitCardJson(input: {
   title?: string;
   /** 收尾卡的「执行详情」：每步一个折叠面板（只在终态有意义） */
   steps?: ProgressStepDetail[];
+  /** 收尾卡的「思考过程」摘要（live 档有思考流时展示，终态默认折叠） */
+  thinking?: ThinkingSummary;
   streaming?: boolean;
   printFrequencyMs?: number;
   printStep?: number;
@@ -191,12 +225,25 @@ export function buildCardKitCardJson(input: {
           tag: "collapsible_panel",
           element_id: "progress_panel",
           // 默认收起；用户自己展开过就保持，不强制改回去
-          expanded: false,
+          expanded: input.progressExpanded === true,
           header: {
             title: { tag: "plain_text", content: input.progressTitle || "执行过程" },
+            ...(input.progressBordered
+              ? {
+                  vertical_align: "center",
+                  icon: { tag: "standard_icon", token: "down-small-ccm_outlined", size: "16px 16px" },
+                }
+              : {}),
             icon_position: "right",
             icon_expanded_angle: -180,
           },
+          ...(input.progressBordered
+            ? {
+                border: { color: "grey", corner_radius: "5px" },
+                vertical_spacing: "6px",
+                padding: "6px 8px 6px 8px",
+              }
+            : {}),
           elements: [progressMarkdown],
         };
   const elements: object[] = [];
@@ -223,13 +270,46 @@ export function buildCardKitCardJson(input: {
     if (subagentElement) elements.push(subagentElement);
     // 有执行详情面板时不再叠一份清单：内容重复，还挤占 30KB 体积
     const stepPanels = buildStepPanels(input.steps ?? []);
-    if (stepPanels.length > 0) {
+    const thinking = input.thinking && input.thinking.text.trim() ? input.thinking : undefined;
+    if (stepPanels.length > 0 || thinking) {
+      const outerElements: object[] = [];
+      if (thinking) {
+        const thinkingMarkdown = {
+          tag: "markdown",
+          content: thinking.text.trim(),
+        };
+        if (stepPanels.length > 0) {
+          outerElements.push({
+            tag: "collapsible_panel",
+            expanded: false,
+            header: {
+              title: { tag: "markdown", content: `💭 **思考过程** · ${formatDuration(thinking.ms)}` },
+              vertical_align: "center",
+              icon: { tag: "standard_icon", token: "down-small-ccm_outlined", size: "16px 16px" },
+              icon_position: "right",
+              icon_expanded_angle: -180,
+            },
+            border: { color: "grey", corner_radius: "5px" },
+            vertical_spacing: "6px",
+            padding: "6px 8px 6px 8px",
+            elements: [thinkingMarkdown],
+          });
+        } else {
+          outerElements.push(thinkingMarkdown);
+        }
+      }
+      outerElements.push(...stepPanels);
+      const outerTitle = stepPanels.length > 0
+        ? thinking
+          ? `**执行过程（共 ${input.steps!.length} 步 · 思考 ${formatDuration(thinking.ms)}）**`
+          : `**执行过程（共 ${input.steps!.length} 步）**`
+        : `**思考过程（${formatDuration(thinking!.ms)}）**`;
       // 外层「执行过程」默认收起：50 步铺开就是一面墙；点开后再逐步看入参 / 出参
       elements.push({
         tag: "collapsible_panel",
         expanded: false,
         header: {
-          title: { tag: "markdown", content: `**执行过程（共 ${input.steps!.length} 步）**` },
+          title: { tag: "markdown", content: outerTitle },
           vertical_align: "center",
           icon: { tag: "standard_icon", token: "down-small-ccm_outlined", size: "16px 16px" },
           icon_position: "right",
@@ -238,9 +318,9 @@ export function buildCardKitCardJson(input: {
         border: { color: "grey", corner_radius: "5px" },
         vertical_spacing: "6px",
         padding: "6px 8px 6px 8px",
-        elements: stepPanels,
+        elements: outerElements,
       });
-    } else if (progressElement) {
+    } else if (progressElement && !input.progressBordered) {
       elements.push(progressElement);
     }
     elements.push({
