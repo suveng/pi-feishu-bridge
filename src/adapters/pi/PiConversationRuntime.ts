@@ -419,6 +419,11 @@ export class PiConversationRuntime implements ConversationRuntime {
     };
   }
 
+  /** 跨会话：只要有一个会话在生成就返回 true（安装漂移重启的保护伞） */
+  hasAnyActiveRun(): boolean {
+    return this.activeRuns.size > 0;
+  }
+
   async getActualModel(key: string) {
     const model = await this.getSelectedModel(key);
     if (!model) return "默认模型";

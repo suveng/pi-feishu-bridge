@@ -37,6 +37,8 @@ import { BotUnavailableError, FeishuTransport } from "../../feishu/transport.ts"
 import { resolveInProcessStatus } from "../../feishu/ws-status.ts";
 import { withBackoffRetry } from "../../feishu/retry.ts";
 import type { FeishuConfig, FeishuStatus } from "../../feishu/types.ts";
+import { detectInstallDrift, type InstallDrift } from "../../feishu/install-watch.ts";
+import { createInstallDriftGuard } from "../../feishu/install-drift-guard.ts";
 import { createCardActionHandler } from "../../feishu/card-actions.ts";
 import { FeishuScheduleService } from "../../feishu/schedule-service.ts";
 import { FeishuApprovalService } from "../../feishu/approval-service.ts";
@@ -182,6 +184,49 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     getConfig: () => loadConfig(),
     store: new SearchStore(),
   });
+  /**
+   * 进程仍在旧 release 上跑（pi 已升级、旧目录被删）时，懒加载的 bundle chunk 会 import 失败，
+   * 表现为模型调用报错、飞书侧只剩 "No response."（2026-12-12 事故）。
+   *
+   * 判定在 install-watch（比版本号），动作在 install-drift-guard（不抢正在生成的回复、
+   * 每进程只触发一次、失败可重试）。这里只做两件事：给探测加 60s 缓存、把重启接到
+   * `/restart` 同一套票据 + worker 机制上。
+   */
+  const INSTALL_DRIFT_TTL_MS = 60_000;
+  let installDriftProbe: { at: number; drift: InstallDrift } | undefined;
+
+  function probeInstallDrift(): InstallDrift {
+    const now = Date.now();
+    if (installDriftProbe && now - installDriftProbe.at < INSTALL_DRIFT_TTL_MS) return installDriftProbe.drift;
+    const drift = detectInstallDrift();
+    installDriftProbe = { at: now, drift };
+    return drift;
+  }
+
+  const guardInstallDrift = createInstallDriftGuard({
+    probe: probeInstallDrift,
+    isDaemon: () => process.env.PI_FEISHU_DAEMON === "1",
+    hasAnyActiveRun: () => conversations.hasAnyActiveRun?.() ?? false,
+    restart: async ({ messageId, chatId, hasActiveRun }) => {
+      const activeTransport = transport;
+      if (!activeTransport) return { ok: false, error: "飞书连接未就绪。" };
+      const result = await requestRestart({
+        transport: activeTransport,
+        trigger: { messageId, chatId },
+        extensionPath: extensionEntry,
+        cwd: process.cwd(),
+        hasActiveRun,
+        force: false,
+      });
+      return result.ok ? { ok: true } : { ok: false, error: result.error };
+    },
+    shutdown: () => {
+      terminateLauncherParent();
+      process.kill(process.pid, "SIGTERM");
+    },
+    debug: (event, payload) => debugLog(event, payload),
+  });
+
   const messageHandler = new FeishuMessageHandler(conversations, () => transport, bridgeStore, {
     // /sched：定时任务的建/改/删/跑全在飞书里完成
     schedule: scheduleService,
@@ -193,6 +238,11 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
     meeting: meetingService,
     // /search：以本人用户身份搜可见消息（仅私聊、仅本人；首次需 OAuth 授权）
     search: searchService,
+    /**
+     * 进程级前置门：daemon 还跑在被替换掉的 Pi release 上时，先告知用户并用 `/restart`
+     * 的票据机制换新代码。放在去重/命令过滤之后、调模型之前（见 message-handler）。
+     */
+    beforePrompt: async ({ msg }) => guardInstallDrift(msg),
     /**
      * 飞书里 `/restart`：换一份新代码继续跑，会话上下文不丢。
      *
@@ -539,6 +589,7 @@ export default function createPiFeishuExtension(pi: ExtensionAPI, options?: { ex
         process.exit(0);
       }
     });
+
     transport = new FeishuTransport(
       cfg,
       (msg) => messageHandler.handle(msg),
