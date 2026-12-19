@@ -4,23 +4,22 @@
  * 我们侧只需定期 PUT 完整 markdown 内容。
  * running 卡必须带「停止」按钮（与 card-builder 契约一致）。
  */
-import { buildCardKitCardJson, type ReplyCardStatus } from "./card-builder.ts";
+import {
+  buildCardKitCardJson,
+  type ReplyCardStatus,
+} from "./card-builder.ts";
+import type { ProgressStepDetail } from "./progress-note.ts";
 import { stripLocalImageMarkdown } from "./image-send.ts";
 import { stripLocalFileMarkdown } from "./file-send.ts";
-import { ProgressChannel } from "./progress-channel.ts";
+import { ElementTextChannel, ProgressChannel } from "./progress-channel.ts";
 import { byteLength } from "./progress-note.ts";
 import { sendOversizeProgressCard } from "./oversize-progress-card.ts";
 import { debugLog } from "./debug.ts";
 import { withRetry } from "./retry.ts";
-
-type CardKitResponse = { code: number; msg: string; data?: any };
-
-/**
- * 卡片发到哪里：
- * - chatId：平铺成一条新消息（默认；多条 reply 会被飞书折叠成同一个回复簇，后到的盖住先到的）
- * - replyToMessageId：回复某条消息（话题群/回复链必须用这个，否则会新开话题）
- */
-export type CardKitTarget = { chatId: string } | { replyToMessageId: string };
+import { cardUpdateInterval, type CardWriteResult } from "./card-update-policy.ts";
+import { RunningCardUpdate } from "./cardkit-running-update.ts";
+import { CardKitClient, type CardKitTarget } from "./cardkit-client.ts";
+export type { CardKitTarget } from "./cardkit-client.ts";
 
 /** CardKit 卡片可写入的状态（paused/answered 是中间态，允许重复全量更新） */
 export type CardKitCardStatus = Extract<
@@ -33,7 +32,7 @@ export type CardKitStreamOptions = {
   printFrequencyMs?: number;
   /** 客户端每次打印字符数（默认 1 = 逐字） */
   printStep?: number;
-  /** 服务端把 fullText 推到 CardKit 的间隔 ms（默认 120） */
+  /** 服务端合并推送最新状态的间隔，默认且最短 30 秒（单位 ms） */
   pushIntervalMs?: number;
   /** 会话 key，用于停止按钮回调 */
   conversationKey?: string;
@@ -44,26 +43,27 @@ export type CardKitStreamOptions = {
   /** 卡片正文上方的说明（续段用来交代「承接上一条回复」） */
   note?: string;
   /**
-   * 是否在卡片上预留工具过程清单元件（element_id: progress）。
-   * true 时建卡即插入该元件：CardKit 只能按 element_id 更新已存在的元件，
-   * 建卡时不留位，后续再想写清单就 PUT 不上去。
+   * 是否在卡片上预留子 agent 横幅元件（element_id: subagents）。
+   * 建卡不留位，后面就 PUT 不上去（CardKit 只按 element_id 更新）。
    */
-  progressEnabled?: boolean;
-  /** 是否把清单收进折叠面板（默认 true；steps / smart 档收起，action / timeout 只有一行，不必收） */
-  progressCollapsed?: boolean;
+  subagentsEnabled?: boolean;
   /** 记录本 bot 发出的消息 id（供 groupAlsoOnReply） */
   onOutboundMessageId?: (messageId: string) => void;
 };
 
 export class CardKitStream {
-  private cardId: string | null = null;
+  private readonly client: CardKitClient;
+  private get cardId() { return this.client.cardId; }
   private fullText = "";
-  private lastSent = "";
+  private readonly content: ElementTextChannel;
+  private refreshing?: Promise<void>;
+  /** 一旦降级，本卡不再调用流式写入或重开接口。 */
+  private ordinary?: RunningCardUpdate;
   /** 工具过程清单通道（内容 + 折叠面板标题） */
   private readonly progress: ProgressChannel;
-  private token: string | null = null;
-  private tokenExpiry = 0;
-  private sequence = 1;
+  /** 子 agent 横幅通道（单行文本） */
+  private readonly subagents: ElementTextChannel;
+  private readonly subagentsEnabled: boolean;
   private interval: ReturnType<typeof setInterval> | null = null;
   private startPromise: Promise<void> | null = null;
   private closed = false;
@@ -75,12 +75,7 @@ export class CardKitStream {
   private readonly runId?: string;
   private readonly title?: string;
   private readonly note?: string;
-  private readonly progressEnabled: boolean;
-  private readonly progressCollapsed: boolean;
   private readonly onOutboundMessageId?: (messageId: string) => void;
-  private readonly appId: string;
-  private readonly appSecret: string;
-  private readonly domain: "feishu" | "lark";
   private readonly target: CardKitTarget;
   private readonly fallbackReply: (text: string) => Promise<void>;
 
@@ -92,105 +87,70 @@ export class CardKitStream {
     fallbackReply: (text: string) => Promise<void>,
     options?: CardKitStreamOptions,
   ) {
-    this.appId = appId;
-    this.appSecret = appSecret;
-    this.domain = domain;
+    this.client = new CardKitClient(appId, appSecret, domain);
     this.target = typeof target === "string" ? { replyToMessageId: target } : target;
     this.fallbackReply = fallbackReply;
     this.printFrequencyMs = Math.max(20, options?.printFrequencyMs ?? 50);
     this.printStep = Math.max(1, options?.printStep ?? 1);
-    this.pushIntervalMs = Math.max(50, options?.pushIntervalMs ?? 120);
+    this.pushIntervalMs = cardUpdateInterval(options?.pushIntervalMs);
     this.conversationKey = options?.conversationKey;
     this.runId = options?.runId;
     this.title = options?.title;
     this.note = options?.note;
-    this.progressEnabled = options?.progressEnabled === true;
-    this.progressCollapsed = options?.progressCollapsed !== false;
-    this.progress = new ProgressChannel({
-      enabled: this.progressEnabled,
-      collapsed: this.progressCollapsed,
-      baseUrl: () => this.baseUrl(),
+    this.subagentsEnabled = options?.subagentsEnabled === true;
+    const transport = {
+      baseUrl: () => this.client.baseUrl(),
       cardId: () => this.cardId ?? undefined,
-      getToken: () => this.getToken(),
-      nextSequence: () => ++this.sequence,
-    });
+      getToken: () => this.client.getToken(),
+      nextSequence: () => this.client.nextSequence(),
+    };
+    this.content = new ElementTextChannel({ ...transport, enabled: true }, "content");
+    this.subagents = new ElementTextChannel(
+      { ...transport, enabled: this.subagentsEnabled },
+      "subagents",
+    );
+    this.progress = new ProgressChannel(transport);
     this.onOutboundMessageId = options?.onOutboundMessageId;
   }
 
-  private baseUrl() {
-    return this.domain === "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn";
-  }
-
-  private async getToken(): Promise<string> {
-    if (this.token && this.tokenExpiry > Date.now() + 60_000) return this.token!;
-    const res = await fetch(`${this.baseUrl()}/open-apis/auth/v3/tenant_access_token/internal`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ app_id: this.appId, app_secret: this.appSecret }),
-    });
-    const j = (await res.json()) as CardKitResponse & { tenant_access_token?: string; expire?: number };
-    if (j.code !== 0 || !j.tenant_access_token) throw new Error(`token: ${j.msg || res.status}`);
-    this.token = j.tenant_access_token;
-    this.tokenExpiry = Date.now() + (j.expire ?? 7200) * 1000;
-    return this.token!;
+  /** 首卡和普通更新共用元件、回调与标题，不能在降级时丢掉「停止」按钮。 */
+  private runningSnapshot(body: string) {
+    const progress = this.progress.snapshot();
+    return {
+      body,
+      key: this.conversationKey,
+      runId: this.runId,
+      title: this.title,
+      note: this.note,
+      // 无慢调用时不建空面板；第一次达到阈值由进度通道按需插入。
+      progress: progress.body || undefined,
+      progressTitle: progress.title,
+      subagents: this.subagentsEnabled ? this.subagents.snapshot() : undefined,
+    };
   }
 
   private async start(): Promise<void> {
     if (this.closed || this.cardId || this.failed) return;
     await withRetry(async () => {
-      const t = await this.getToken();
-      // 必须带停止按钮；禁止只建 markdown 导致无法中止
+      const t = await this.client.getToken();
+      const snapshot = this.runningSnapshot("");
       const card = buildCardKitCardJson({
+        ...snapshot,
         status: "running",
-        body: "",
-        key: this.conversationKey,
-        runId: this.runId,
-        title: this.title,
-        note: this.note,
-        // 建卡时就留好清单位（此时清单多半还是空的，但后面要往里 PUT）
-        progress: this.progressEnabled ? this.progress.snapshot().body : undefined,
-        progressTitle: this.progress.snapshot().title,
-        progressCollapsed: this.progressCollapsed,
         streaming: true,
         printFrequencyMs: this.printFrequencyMs,
         printStep: this.printStep,
       });
 
-      const cr = await fetch(`${this.baseUrl()}/open-apis/cardkit/v1/cards`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "card_json", data: JSON.stringify(card) }),
-      });
-      const c = (await cr.json()) as CardKitResponse;
-      if (c.code !== 0 || !c.data?.card_id) {
-        throw Object.assign(new Error(`create_card: ${c.msg || c.code}`), { code: c.code });
-      }
-      this.cardId = c.data.card_id as string;
-
-      // 平铺（create）还是回复（reply）：多条 reply 会被飞书折叠，见 CardKitTarget 说明
-      const isCreate = "chatId" in this.target;
-      const sendUrl = isCreate
-        ? `${this.baseUrl()}/open-apis/im/v1/messages?receive_id_type=chat_id`
-        : `${this.baseUrl()}/open-apis/im/v1/messages/${(this.target as { replyToMessageId: string }).replyToMessageId}/reply`;
-      const sr = await fetch(sendUrl, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...(isCreate ? { receive_id: (this.target as { chatId: string }).chatId } : {}),
-          msg_type: "interactive",
-          content: JSON.stringify({ type: "card", data: { card_id: this.cardId } }),
-        }),
-      });
-      const s = (await sr.json()) as CardKitResponse & { data?: { message_id?: string } };
-      if (s.code !== 0) {
-        throw Object.assign(new Error(`send_card: ${s.msg || s.code}`), { code: s.code });
-      }
-      const outboundId = s.data?.message_id;
+      const outboundId = await this.client.createAndSend(t, card, this.target);
+      this.progress.markCreated({ title: snapshot.progressTitle, body: snapshot.progress ?? "" });
       if (outboundId) this.onOutboundMessageId?.(outboundId);
       debugLog("feishu.cardkit.started", {
         cardId: this.cardId,
+        hasSlowCalls: Boolean(snapshot.progress),
         messageId: outboundId,
-        mode: isCreate ? "create" : "reply",
+        mode: "chatId" in this.target ? "create" : "reply",
+        pushIntervalMs: this.pushIntervalMs,
         printFrequencyMs: this.printFrequencyMs,
         printStep: this.printStep,
       });
@@ -241,57 +201,65 @@ export class CardKitStream {
       this.fullText = text;
     }
   }
-  /**
-   * 设置过程清单的取数函数（转发给 ProgressChannel）。
-   *
-   * 用回调而不是一次性字符串：timeout / action 档的「已执行 Ns」必须随时间长，
-   * 而 Pi 在单个工具运行期间不发任何事件，只有 tick 能驱动刷新。
-   * 回调方已把耗时量化到 5 秒粒度，因此文本不会每个 tick 都变。
-   */
+  /** 工具未结束时按刷新时刻计算运行耗时，完成后改用 Pi 实测。 */
   setProgressSource(source: (() => { title: string; body: string }) | undefined): void {
     this.progress.setSource(source);
   }
 
-  private async tick() {
-    if (!this.cardId || this.closed) return;
-    await this.putContent(this.fullText);
-    if (this.progressEnabled) await this.progress.tick();
+  /** 设置子 agent 横幅取数函数（没人跑时返回空串） */
+  setSubagentsSource(source: (() => string) | undefined): void {
+    this.subagents.setSource(source);
   }
 
-  /** 写入正文元件（全量文本）；sequence 与进度通道共享同一个递增计数器 */
-  private async putContent(raw: string) {
-    // 本地图片/文件语法必须先降级：卡片只认 image_key，传本地路径会让整张卡更新被拒（200570）
-    const text = stripLocalFileMarkdown(stripLocalImageMarkdown(raw));
-    if (!this.cardId || text === this.lastSent) return;
-    try {
-      const t = await this.getToken();
-      const seq = ++this.sequence;
-      const res = await fetch(
-        `${this.baseUrl()}/open-apis/cardkit/v1/cards/${this.cardId}/elements/content/content`,
-        {
-          method: "PUT",
-          headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            content: text,
-            sequence: seq,
-            uuid: `${this.cardId}_content_${seq}`,
-          }),
-        },
-      );
-      if (!res.ok) {
-        debugLog("feishu.cardkit.update_error", {
-          seq,
-          status: res.status,
-          body: (await res.text()).slice(0, 200),
-        });
-        return;
+  /** 一张卡同时只允许一轮写入。慢请求不排队，下一轮直接读最新状态。 */
+  private async tick() {
+    if (!this.cardId || this.closed) return;
+    if (this.refreshing) return this.refreshing;
+    this.refreshing = this.refresh().catch(error => {
+      debugLog("feishu.cardkit.refresh_error", { cardId: this.cardId, error: String(error) });
+    }).finally(() => { this.refreshing = undefined; });
+    return this.refreshing;
+  }
+
+  private async refresh() {
+    if (!this.ordinary) {
+      const result = await this.writeElements();
+      if (result !== "expired" || this.closed) return;
+
+      // 飞书会在开启十分钟后自动关流。整卡只有这一个重开入口，不递归重试。
+      const reopened = await this.client.setStreaming(true);
+      if (this.closed) return;
+      if (reopened) {
+        this.content.invalidate();
+        this.subagents.invalidate();
+        this.progress.invalidate();
+        const replay = await this.writeElements();
+        if (this.closed) return;
+        if (replay === "ok") {
+          debugLog("feishu.cardkit.stream_recovered", { cardId: this.cardId });
+          return;
+        }
       }
-      this.lastSent = text;
-    } catch (e) {
-      debugLog("feishu.cardkit.update_throw", {
-        error: e instanceof Error ? e.message : String(e),
-      });
+      this.ordinary = new RunningCardUpdate();
+      debugLog("feishu.cardkit.stream_fallback", { cardId: this.cardId, reopened });
     }
+    await this.ordinary.push(this.client, this.runningSnapshot(this.safeText()));
+  }
+
+  private safeText() {
+    // 本地图片/文件语法必须先降级：卡片只认 image_key，传本地路径会让整张卡更新被拒（200570）
+    return stripLocalFileMarkdown(stripLocalImageMarkdown(this.fullText));
+  }
+
+  /** 关流错误属于整卡，立即停止本轮；其他错误不妨碍剩余元件独立更新。 */
+  private async writeElements(flush = false): Promise<CardWriteResult> {
+    const body = await this.content.put(this.safeText(), flush);
+    if (body === "expired" || (this.closed && !flush)) return body;
+    const banner = await this.subagents.put(this.subagents.snapshot(), flush);
+    if (banner === "expired" || (this.closed && !flush)) return banner;
+    const progress = await this.progress.tick(flush);
+    if (progress === "expired") return progress;
+    return [body, banner, progress].includes("failed") ? "failed" : "ok";
   }
 
   /**
@@ -306,16 +274,19 @@ export class CardKitStream {
     finalText?: string,
     finalStatus: CardKitCardStatus = "done",
     note?: string,
+    steps?: ProgressStepDetail[],
   ): Promise<void> {
     if (finalText) this.ensureFinal(finalText);
+    const firstClose = !this.closed;
+    this.closed = true;
     if (this.interval) {
       clearInterval(this.interval);
       this.interval = null;
     }
     if (this.startPromise) await this.startPromise.catch(() => {});
-
-    const firstClose = !this.closed;
-    this.closed = true;
+    // 先阻断续流，再等在途写入退出。终态整卡包含最新内容，无需重播被截断的运行帧。
+    const pending = this.refreshing;
+    if (pending) await pending;
 
     if (this.failed || !this.cardId) {
       if (this.fullText.trim()) {
@@ -326,16 +297,17 @@ export class CardKitStream {
     }
 
     try {
-      if (firstClose) {
-        await this.putContent(this.fullText);
-        // 清单必须赶在关流式之前写：关掉 streaming_mode 后这条接口就不能再用了
-        if (this.progressEnabled) await this.progress.flush();
-        // 给客户端一点时间把剩余字符打完
-        await sleep(Math.max(200, this.printFrequencyMs * 4));
-        await this.stopStreaming();
+      if (firstClose && !this.ordinary) {
+        // 最后一次推送不等定时器。已过期时不再重开，直接更新终态整卡。
+        if (!pending && await this.writeElements(true) !== "expired") {
+          // 给客户端一点时间把剩余字符打完
+          await sleep(Math.max(200, this.printFrequencyMs * 4));
+        }
+        await this.client.setStreaming(false, this.fullText);
       }
       // putFinalCard 失败意味着卡片会永远停在「回复中」，补一条只带清单的消息
-      if (!(await this.putFinalCard(finalStatus, note))) {
+      // 收尾与停止共用结构化步骤，确保只有慢调用带可展开的命令与结果。
+      if (!(await this.putFinalCard(finalStatus, note, steps))) {
         await this.sendOversizeFallback(finalStatus);
       }
     } catch (e) {
@@ -350,9 +322,13 @@ export class CardKitStream {
    * 全量更新卡片（流式已关也能再刷）。
    * 暂停卡要能翻成「已选择 / 已停止」，否则会永远停在「等你选择」。
    */
-  async updateFinal(finalStatus: CardKitCardStatus, note?: string): Promise<void> {
+  async updateFinal(
+    finalStatus: CardKitCardStatus,
+    note?: string,
+    steps?: ProgressStepDetail[],
+  ): Promise<void> {
     try {
-      if (!(await this.putFinalCard(finalStatus, note))) {
+      if (!(await this.putFinalCard(finalStatus, note, steps))) {
         await this.sendOversizeFallback(finalStatus);
       }
     } catch (e) {
@@ -363,86 +339,37 @@ export class CardKitStream {
     }
   }
 
-  /** 关闭 streaming_mode（只做一次） */
-  private async stopStreaming(): Promise<void> {
-    const t = await withRetry(() => this.getToken(), {
-      maxRetries: 3,
-      label: "feishu.cardkit.close_token",
-    });
-
-    // 收尾这一步必须重试：CardKit 卡的 header 还是「回复中」，
-    // 一次 fetch failed 就会让这张卡永远停在「回复中」，只能靠人手动忽略。
-    const settingsRes = await withRetry(() =>
-      fetch(`${this.baseUrl()}/open-apis/cardkit/v1/cards/${this.cardId}/settings`, {
-        method: "PATCH",
-        headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          settings: JSON.stringify({
-            config: {
-              streaming_mode: false,
-              summary: { content: (this.fullText.slice(0, 50) || "Pi").replace(/\s+/g, " ") },
-            },
-          }),
-          sequence: ++this.sequence,
-          uuid: `c_${this.cardId}_${this.sequence}`,
-        }),
-      }),
-      { maxRetries: 3, label: "feishu.cardkit.close_settings" },
-    );
-    if (!settingsRes.ok) {
-      debugLog("feishu.cardkit.settings_error", {
-        status: settingsRes.status,
-        body: (await settingsRes.text()).slice(0, 300),
-      });
-    }
-  }
-
   /**
    * 全量更新卡片正文与 header（不做流式收尾，可重复调用）。
    * 返回是否更新成功：失败时调用方要跑兜底流程（整卡超 30KB 时卡片会一直停在「回复中」）。
    */
-  private async putFinalCard(finalStatus: CardKitCardStatus, note?: string): Promise<boolean> {
+  private async putFinalCard(
+    finalStatus: CardKitCardStatus,
+    note?: string,
+    steps?: ProgressStepDetail[],
+  ): Promise<boolean> {
     if (!this.cardId) return false;
-    const t = await withRetry(() => this.getToken(), {
-      maxRetries: 3,
-      label: "feishu.cardkit.close_token",
-    });
+    const progress = this.progress.snapshot();
     const finalCard = buildCardKitCardJson({
       status: finalStatus,
-      body: stripLocalFileMarkdown(stripLocalImageMarkdown(this.fullText)),
+      body: this.safeText(),
       note,
       key: this.conversationKey,
       runId: this.runId,
       title: this.title,
       streaming: false,
-      // 终态卡保留定格后的清单，让用户能回看这一轮干了什么
-      progress: this.progressEnabled ? this.progress.snapshot().body : undefined,
-      progressTitle: this.progress.snapshot().title,
-      progressCollapsed: this.progressCollapsed,
+      progress: progress.body,
+      progressTitle: progress.title,
+      // 有完整步骤时按相同筛选规则生成可逐条展开的详情。
+      steps,
+      // 子 agent 横幅：完成即移除，收尾时多半已经是空的
+      subagents: this.subagentsEnabled ? this.subagents.snapshot() : undefined,
     });
-    const updateRes = await withRetry(() =>
-      fetch(`${this.baseUrl()}/open-apis/cardkit/v1/cards/${this.cardId}`, {
-        method: "PUT",
-        headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          card: {
-            type: "card_json",
-            data: JSON.stringify(finalCard),
-          },
-          sequence: ++this.sequence,
-          uuid: `u_${this.cardId}_${this.sequence}`,
-        }),
-      }),
-      { maxRetries: 3, label: "feishu.cardkit.close_update" },
-    );
-    const updateJson = (await updateRes.json().catch(() => ({}))) as CardKitResponse;
-    if (!updateRes.ok || (updateJson.code != null && updateJson.code !== 0)) {
+    if (!(await this.client.updateCard(JSON.stringify(finalCard), true))) {
       debugLog("feishu.cardkit.full_update_error", {
-        status: updateRes.status,
-        code: updateJson.code,
-        msg: updateJson.msg,
+        cardId: this.cardId,
         bodyBytes: byteLength(this.fullText),
-        progressBytes: byteLength(this.progress.snapshot().body),
+        progressBytes: byteLength(progress.body),
       });
       return false;
     }
@@ -464,16 +391,17 @@ export class CardKitStream {
    * 真正丢掉的是「这轮结束了」和清单 —— 用一条体积可控的新消息补回来。
    */
   private async sendOversizeFallback(finalStatus: CardKitCardStatus): Promise<void> {
-    if (!this.progressEnabled) return;
+    const progress = this.progress.snapshot();
     await sendOversizeProgressCard({
-      baseUrl: this.baseUrl(),
-      getToken: () => this.getToken(),
+      baseUrl: this.client.baseUrl(),
+      getToken: () => this.client.getToken(),
       target: this.target,
       conversationKey: this.conversationKey,
       runId: this.runId,
       title: this.title,
       finalStatus,
-      progress: this.progress.snapshot().body,
+      progress: progress.body,
+      progressTitle: progress.title,
       onOutboundMessageId: this.onOutboundMessageId,
     });
   }

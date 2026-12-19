@@ -192,3 +192,39 @@ test("composeTurnAnswer prefers the fresh answer and keeps the notice visible", 
     "partial\n\n⚠️ 模型调用失败：boom",
   );
 });
+
+test("collapses Windows long-path prefixes (\\\\?\\C:\\ and \\\\?\\C:/)", () => {
+  const back = formatErrorNotice("ENOENT open '\\\\?\\C:\\Users\\a\\b.txt'");
+  assert.doesNotMatch(back, /Users/);
+  assert.match(back, /b\.txt/);
+
+  const slash = formatErrorNotice("open \\\\?\\C:/Users/suw/x/chunk.js failed");
+  assert.doesNotMatch(slash, /Users/);
+  assert.match(slash, /chunk\.js/);
+});
+
+test("collapses plain Windows paths and UNC paths to a bare filename", () => {
+  const plain = formatErrorNotice("Cannot find module C:\\Users\\a\\b.js");
+  assert.doesNotMatch(plain, /Users/);
+  assert.match(plain, /b\.js/);
+
+  const unc = formatErrorNotice("failed to read \\\\srv\\share\\dir\\file.txt");
+  assert.doesNotMatch(unc, /srv|share|dir/);
+  assert.match(unc, /file\.txt/);
+});
+
+test("handles a URL and a Windows path on the same line independently", () => {
+  const notice = formatErrorNotice(
+    "GET https://api.example.com/v1?key=sekretco && open C:\\Users\\a\\b.js",
+  );
+  assert.match(notice, /api\.example\.com/);
+  assert.doesNotMatch(notice, /sekretco/);
+  assert.doesNotMatch(notice, /Users/);
+  assert.match(notice, /b\.js/);
+});
+
+test("redacts URL userinfo passwords", () => {
+  const notice = formatErrorNotice("GET https://user:hunter2secret@host/a/b failed");
+  assert.doesNotMatch(notice, /hunter2secret/);
+  assert.match(notice, /\/\/\*\*\*@host/);
+});

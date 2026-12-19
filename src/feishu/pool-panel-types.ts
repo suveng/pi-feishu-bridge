@@ -63,7 +63,7 @@ export const POOL_PANEL_PAGES: ReadonlyArray<{ page: PoolPanelPage; label: strin
 
 /**
  * 面板里能渲染的表单：
- * - `new-task`：建任务（描述 + 池 + 任务集）
+ * - `new-task`：建任务（描述 + 任务集；2026-12-14 起池不再让选、任务集必选）
  * - `stage-owners`：阶段固定 @ 人（阶段下拉 + 人员选择器；2026-12-03 用户要求「姓名要下拉」）
  * - 其余是参数表单（与斜杠命令一一对应）
  */
@@ -94,8 +94,9 @@ export type PoolPanelAction =
   | { op: "collections" }
   /** 建任务集：名字为空时把空串交给上层报错，不要静默丢弃（任务集不属于池） */
   | { op: "collection-new"; name: string }
-  | { op: "new"; pool: "临时池" | "版本池"; desc: string; /** 空串 = 不归集 */ collection: string }
-  /** 打开草稿入池卡（有草稿时把这张卡换成就地填池选集的卡） */
+  /** 建任务：任务集必选（池已退役，pool 仅作解析时的兼容字段保留） */
+  | { op: "new"; pool: "临时池" | "版本池"; desc: string; collection: string }
+  /** 打开草稿入池卡（有草稿时把这张卡换成就地选任务集的卡） */
   | { op: "draft-open" }
   /** 单任务详情：清单每行「详情」按钮，就地换出详情视图 */
   | { op: "task-detail"; id: string }
@@ -105,6 +106,8 @@ export type PoolPanelAction =
   | { op: "collection-delete-pick"; name: string }
   /** 确认删集：任务退回未归集，不删任务 */
   | { op: "collection-delete-confirm"; name: string; force: boolean }
+  /** 重开已关闭的集（自动关集的反向入口）：只把状态改回活跃，不动成员 */
+  | { op: "collection-reopen"; name: string }
   /** 改名表单：进表单由用户选任务，不在 op 里带 id（省一次下拉预填的复杂度） */
   | { op: "task-rename-form" }
   /** 移出任务集表单：collection 置空，任务集本身不动；presetTaskId 用来预选当前任务 */

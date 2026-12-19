@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { CARD_UPDATE_INTERVAL_MS, cardUpdateInterval } from "./card-update-policy.ts";
 import { parseGroupKeywords } from "./group-trigger.ts";
 import { instanceWebhookPort, LEGACY_GLOBAL_ROOT_DIR, normalizeDir, OWNER_WORKSPACE_FILE, readOwnerWorkspaceAt, resolveRootDir } from "./instance.ts";
 import { applyRuntimeOverrides, getRuntimeOverrides, setRuntimeOverridesPath } from "./runtime-config.ts";
@@ -119,6 +120,7 @@ export const DEFAULT_CONFIG: Pick<
   | "streamMinChars"
   | "streamMaxBodyChars"
   | "messageDelivery"
+  | "subagentStatusCard"
 > = {
   domain: "feishu",
   groupPolicy: "open",
@@ -148,10 +150,11 @@ export const DEFAULT_CONFIG: Pick<
   streamingReply: true,
   // 正在生成时又收到新消息：默认排队（与历史行为一致），可改 interrupt 立即打断
   messageDelivery: "queue",
+  subagentStatusCard: "auto",
   // CardKit 客户端逐字打印
   streamPrintFrequencyMs: 50,
   streamPrintStep: 1,
-  streamPushIntervalMs: 120,
+  streamPushIntervalMs: CARD_UPDATE_INTERVAL_MS,
   // 兼容旧 message.patch 参数（CardKit 路径基本忽略）
   streamFlushMs: 350,
   streamFirstFlushMs: 50,
@@ -255,17 +258,6 @@ export function removePath(path: string) {
   rmSync(path, { recursive: true, force: true });
 }
 
-/** 工具过程展示档位：off / steps / smart / action / timeout（非法值当作未设，回落默认档） */
-function parseProgressMode(
-  raw: unknown,
-): "off" | "steps" | "smart" | "action" | "timeout" | undefined {
-  const v = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (v === "off" || v === "steps" || v === "smart" || v === "action" || v === "timeout") {
-    return v;
-  }
-  return undefined;
-}
-
 function parseBool(value: unknown, fallback: boolean): boolean {
   if (typeof value === "boolean") return value;
   if (typeof value === "string") {
@@ -313,9 +305,13 @@ function applyRuntimeDefaults(cfg: FeishuConfig): FeishuConfig {
     cardActionClockSkewMs: parsePositiveInt(cfg.cardActionClockSkewMs, DEFAULT_CONFIG.cardActionClockSkewMs!),
     streamingReply: cfg.streamingReply ?? DEFAULT_CONFIG.streamingReply,
     messageDelivery: cfg.messageDelivery ?? DEFAULT_CONFIG.messageDelivery,
+    subagentStatusCard:
+      cfg.subagentStatusCard === "off" || cfg.subagentStatusCard === "auto"
+        ? cfg.subagentStatusCard
+        : DEFAULT_CONFIG.subagentStatusCard,
     streamPrintFrequencyMs: cfg.streamPrintFrequencyMs ?? DEFAULT_CONFIG.streamPrintFrequencyMs,
     streamPrintStep: cfg.streamPrintStep ?? DEFAULT_CONFIG.streamPrintStep,
-    streamPushIntervalMs: cfg.streamPushIntervalMs ?? DEFAULT_CONFIG.streamPushIntervalMs,
+    streamPushIntervalMs: cardUpdateInterval(cfg.streamPushIntervalMs),
     streamFlushMs: cfg.streamFlushMs ?? DEFAULT_CONFIG.streamFlushMs,
     streamFirstFlushMs: cfg.streamFirstFlushMs ?? DEFAULT_CONFIG.streamFirstFlushMs,
     streamMinChars: cfg.streamMinChars ?? DEFAULT_CONFIG.streamMinChars,
@@ -370,16 +366,14 @@ export function loadBaseConfig(): FeishuConfig | undefined {
       wsHandshakeTimeoutMs: parsePositiveInt(env("WS_HANDSHAKE_TIMEOUT_MS"), DEFAULT_CONFIG.wsHandshakeTimeoutMs!),
       wsPingTimeoutSec: parsePositiveInt(env("WS_PING_TIMEOUT_SEC"), DEFAULT_CONFIG.wsPingTimeoutSec!),
       streamingReply: parseBool(env("STREAMING_REPLY"), DEFAULT_CONFIG.streamingReply!),
+      subagentStatusCard: parseSubagentStatusCard(env("SUBAGENT_STATUS_CARD")),
       streamPrintFrequencyMs: parsePositiveInt(env("STREAM_PRINT_FREQUENCY_MS"), DEFAULT_CONFIG.streamPrintFrequencyMs!),
       streamPrintStep: parsePositiveInt(env("STREAM_PRINT_STEP"), DEFAULT_CONFIG.streamPrintStep!),
-      streamPushIntervalMs: parsePositiveInt(env("STREAM_PUSH_INTERVAL_MS"), DEFAULT_CONFIG.streamPushIntervalMs!),
+      streamPushIntervalMs: cardUpdateInterval(Number(env("STREAM_PUSH_INTERVAL_MS"))),
       streamFlushMs: parsePositiveInt(env("STREAM_FLUSH_MS"), DEFAULT_CONFIG.streamFlushMs!),
       streamFirstFlushMs: parsePositiveInt(env("STREAM_FIRST_FLUSH_MS"), DEFAULT_CONFIG.streamFirstFlushMs!),
       streamMinChars: parsePositiveInt(env("STREAM_MIN_CHARS"), DEFAULT_CONFIG.streamMinChars!),
       streamMaxBodyChars: parsePositiveInt(env("STREAM_MAX_BODY_CHARS"), DEFAULT_CONFIG.streamMaxBodyChars!),
-      progressMode: parseProgressMode(env("PROGRESS_MODE")),
-      progressMaxLines: parsePositiveInt(env("PROGRESS_MAX_LINES"), 50),
-      progressTimeoutSeconds: parsePositiveInt(env("PROGRESS_TIMEOUT_SECONDS"), 30),
       // 进化审批：环境变量只提供 approval_code，超时/轮询间隔走默认值
       learnApproval: parseLearnApproval(
         env("LEARN_APPROVAL_CODE") ? { approvalCode: env("LEARN_APPROVAL_CODE") } : undefined,
@@ -425,6 +419,10 @@ export function loadBaseConfig(): FeishuConfig | undefined {
     wsPingTimeoutSec: parsePositiveInt(cfg.wsPingTimeoutSec, DEFAULT_CONFIG.wsPingTimeoutSec!),
     streamingReply: cfg.streamingReply,
     messageDelivery: cfg.messageDelivery,
+    subagentStatusCard:
+      cfg.subagentStatusCard === "off" || cfg.subagentStatusCard === "auto"
+        ? cfg.subagentStatusCard
+        : undefined,
     streamPrintFrequencyMs: cfg.streamPrintFrequencyMs,
     streamPrintStep: cfg.streamPrintStep,
     streamPushIntervalMs: cfg.streamPushIntervalMs,
@@ -432,11 +430,6 @@ export function loadBaseConfig(): FeishuConfig | undefined {
     streamFirstFlushMs: cfg.streamFirstFlushMs,
     streamMinChars: cfg.streamMinChars,
     streamMaxBodyChars: cfg.streamMaxBodyChars,
-    // 工具过程展示：此前只认 runtime-overrides，写在 config.pi.json 里会被静默忽略
-    progressMode: parseProgressMode(cfg.progressMode),
-    progressMaxLines: typeof cfg.progressMaxLines === "number" ? cfg.progressMaxLines : undefined,
-    progressTimeoutSeconds:
-      typeof cfg.progressTimeoutSeconds === "number" ? cfg.progressTimeoutSeconds : undefined,
     learnApproval: parseLearnApproval(cfg.learnApproval),
   });
 }
@@ -444,6 +437,10 @@ export function loadBaseConfig(): FeishuConfig | undefined {
 function parseCardActionMode(value: unknown): CardActionMode | undefined {
   if (value !== "webhook" && value !== "ws") return undefined;
   return value;
+}
+
+function parseSubagentStatusCard(value: unknown): "auto" | "off" | undefined {
+  return value === "off" || value === "auto" ? value : undefined;
 }
 
 /**

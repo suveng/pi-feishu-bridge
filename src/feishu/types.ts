@@ -84,22 +84,18 @@ export type FeishuConfig = {
    * 可通过 /delivery 卡片或 /config messageDelivery 修改。
    */
   messageDelivery?: "queue" | "interrupt";
+  /**
+   * 子代理人数状态卡开关（默认 auto）：
+   * - auto：派发时开卡，同批次跨轮更新，结束后保留并发峰值
+   * - off：不发状态卡（回复卡顶部横幅仍保留）
+   */
+  subagentStatusCard?: "auto" | "off";
   /** CardKit 客户端打印间隔 ms（默认 50） */
   streamPrintFrequencyMs?: number;
   /** CardKit 每次打印字符数（默认 1） */
   streamPrintStep?: number;
-  /** 服务端推送 fullText 到 CardKit 的间隔 ms（默认 120） */
+  /** 运行中主卡合并推送间隔（毫秒，默认且最短 30 秒） */
   streamPushIntervalMs?: number;
-  /**
-   * 工具执行过程展示档位（默认 off）。
-   * off 不展示；steps 累积清单；smart 精简清单（只留长命令）；action 只显示当前工具；timeout 超阈值才提示。
-   * 修改方式：飞书 `/config progressMode <值>` 或 Pi `/feishu progress <值>`。
-   */
-  progressMode?: "off" | "steps" | "smart" | "action" | "timeout";
-  /** 清单最多保留多少行，超出折叠（默认 50） */
-  progressMaxLines?: number;
-  /** 超过该秒数才显示耗时（默认 30） */
-  progressTimeoutSeconds?: number;
   /** @deprecated 兼容旧配置 */
   streamFlushMs?: number;
   streamMinChars?: number;
@@ -128,13 +124,14 @@ export type LearnApprovalConfig = {
 export type ModelSelection = {
   provider: string;
   id: string;
-  /** 思考强度档位（可选；Pi 存在会话内部，不在此持久化）。 */
+  /** 跟随手动选择的模型保存，主动 /new 时一起清除。 */
   thinkingLevel?: string;
 };
 
 export type FeishuState = {
   sessions: Record<string, string>;
-  models?: Record<string, ModelSelection>;
+  /** 话题缺项时继承群模型，null 表示主动 /new 后改为跟随工作区默认。 */
+  models?: Record<string, ModelSelection | null>;
   workspaces?: Record<string, string>;
 };
 
@@ -163,11 +160,15 @@ export type FeishuBridgeState = {
   sent: Record<string, number>;
 };
 
+/** 群类型快照：`unknown` = 拿不到 chat_mode（见 transport.getChatMode） */
+export type ChatMode = "p2p" | "group" | "topic" | "unknown";
+
 export type FeishuMessage = {
   messageId: string;
   chatId: string;
   chatType: "p2p" | "group";
-  chatMode?: "p2p" | "group" | "topic";
+  /** 群类型；拿不到 `im:chat` 权限时为 `unknown`（上层按 thread_id 兜底） */
+  chatMode?: ChatMode;
   senderOpenId: string;
   msgType: string;
   content: string;

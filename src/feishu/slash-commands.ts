@@ -31,12 +31,14 @@ export type SlashCommandSpec = {
  * 注意：不传 icon（icon_key 取值受平台约束，传错会触发参数校验失败）。
  */
 export const FEISHU_SLASH_COMMANDS: SlashCommandSpec[] = [
-  { command: "new", zh: "新建会话", en: "Start a new conversation" },
+  { command: "new", zh: "新建会话，恢复工作区默认模型和思考强度", en: "Start a new session with workspace model and thinking defaults" },
   { command: "resume", zh: "恢复历史会话", en: "Resume a previous conversation" },
+  { command: "rename", zh: "重命名当前会话（后接名称）", en: "Rename the current session" },
   { command: "model", zh: "切换模型", en: "Switch model" },
   { command: "thinking", zh: "调整思考强度", en: "Adjust thinking level" },
   { command: "workspace", zh: "切换工作区（后接绝对路径）", en: "Switch workspace (absolute path)" },
   { command: "status", zh: "查看会话状态", en: "Show session status" },
+  { command: "mcp", zh: "查看 MCP 配置与连通状态", en: "Check MCP config and connectivity" },
   { command: "stop", zh: "停止当前生成", en: "Stop the current reply" },
   { command: "compact", zh: "压缩会话上下文（历史保留，可附压缩重点；仅私聊）", en: "Compact session context (history kept, optional focus; DM only)" },
   { command: "config", zh: "查看或修改运行时配置（仅私聊）", en: "View or update runtime config (private chat only)" },

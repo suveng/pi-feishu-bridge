@@ -25,6 +25,22 @@ export type ConversationStatus = {
   activeStopped: boolean;
 };
 
+/** 仅保留可对外展示的状态，不把 MCP 的连接对象、地址、凭据或原始报错传到消息层。 */
+export type McpServiceStatus = {
+  name: string;
+  status: "connected" | "cached" | "not-connected" | "disabled" | "blocked" | "failed" | "needs-auth";
+  toolCount: number;
+  catalogStale?: boolean;
+  blockReason?: "untrusted" | "approval-required" | "denied";
+};
+
+export type McpSessionStatus = {
+  adapterPath?: string;
+  loadFailed?: boolean;
+  /** undefined 表示尚未收到快照，空数组则是适配器明确上报了零个服务。 */
+  servers?: readonly McpServiceStatus[];
+};
+
 /** 上下文占用信息（/status 命令使用）。 */
 export type ContextUsage = {
   tokens: number | null;
@@ -37,7 +53,8 @@ export type StopConversationResult =
       status: "stopped";
       message: string;
       body: string;
-      /** 停止时的过程清单；卡片回调要把同样的内容放回响应卡，否则清单会被刷没 */
+      /** 停止回调同样需要总步数和可展开的慢调用详情，只有纯文本的旧调用方仍可回传 progress。 */
+      steps?: ReplyCardSink["progressSteps"];
       progress?: string;
     }
   | { status: "not_running"; message: string }
@@ -72,12 +89,17 @@ export type ConversationTimeouts = {
   promptTimeoutSec?: number;
 };
 
+/** 只在真正创建会话时解析标题，时间由运行时提供，不用消息到达时间。 */
+export type NewSessionNameResolver = (key: string, createdAt: string) => Promise<string | undefined>;
+
 /**
  * 飞书消息处理器与卡片回调依赖的 Runtime 能力面。
  * 一个飞书会话 key 对应一个 Runtime 内部会话；
  * key 之外的内部状态（会话句柄、模型、工作区）由实现自行管理。
  */
 export interface ConversationRuntime {
+  setNewSessionNameResolver?(resolver: NewSessionNameResolver): void;
+
   prompt(
     key: string,
     userText: string,
@@ -97,6 +119,9 @@ export interface ConversationRuntime {
   /** 供 /status 使用 */
   getStatus(key: string): ConversationStatus;
 
+  /** 只读当前 key 的已加载会话，不为状态查询启动 Pi 或连接 MCP。 */
+  getMcpStatus?(key: string): McpSessionStatus | undefined;
+
   getActualModel(key: string): Promise<string>;
 
   getThinkingStatus(key: string): Promise<ThinkingStatus>;
@@ -112,7 +137,10 @@ export interface ConversationRuntime {
    */
   compactConversation(key: string, customInstructions?: string): Promise<CompactConversationResult>;
 
-  newConversation(key: string, onReply: (text: string) => Promise<void>): Promise<void>;
+  /** 用户主动 /new 时重置模型；定时任务和发版审查默认只重置上下文。 */
+  newConversation(key: string, onReply: (text: string) => Promise<void>, options?: { resetModel?: boolean }): Promise<void>;
+
+  renameConversation?(key: string, title: string | undefined, onReply: (text: string) => Promise<void>): Promise<void>;
 
   listResumeSessions(key: string, scope: ResumeScope, page: number): Promise<ResumeSessionPage>;
 

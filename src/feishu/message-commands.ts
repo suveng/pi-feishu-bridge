@@ -10,6 +10,7 @@ import { buildCompactFailureCard, buildCompactSuccessCard } from "./compact-card
 import { debugLog } from "./debug.ts";
 import { loadConfig } from "./config.ts";
 import { handleConfigCommand } from "./config-command.ts";
+import { buildMcpStatusReport } from "./mcp-status.ts";
 import { buildRequirementListReply } from "./requirement-list.ts";
 import { getCommandList, parseBotCommand } from "./messages.ts";
 import { poolRootOf } from "./requirement-pool.ts";
@@ -18,7 +19,7 @@ import type { PoolPanelPage } from "./pool-panel-types.ts";
 import { sendCollectionIntakeCard } from "./pool-intent-actions.ts";
 import { isTopicMessage, sendCommandCard } from "./command-card.ts";
 import { formatWsConnectionStatus } from "./ws-status.ts";
-import type { ConversationRuntime } from "./runtime.ts";
+import type { ConversationRuntime, McpSessionStatus } from "./runtime.ts";
 import type { FeishuBridgeStore } from "./bridge-store.ts";
 import type { FeishuScheduleService } from "./schedule-service.ts";
 import type { FeishuApprovalService } from "./approval-service.ts";
@@ -78,7 +79,7 @@ export async function handleFeishuCommand(
   if (command.name === "new") {
     await conversations.newConversation(key, async (reply) => {
       await transport.replyText(msg.messageId, reply);
-    });
+    }, { resetModel: true });
     return true;
   }
 
@@ -105,6 +106,17 @@ export async function handleFeishuCommand(
   if (command.name === "resume") {
     const page = await conversations.listResumeSessions(key, "current", 0);
     await transport.replyCard(msg.messageId, buildResumeCard(page));
+    return true;
+  }
+
+  if (command.name === "rename") {
+    if (!conversations.renameConversation) {
+      await transport.replyText(msg.messageId, "当前运行时不支持重命名会话。");
+      return true;
+    }
+    await conversations.renameConversation(key, command.title, async (reply) => {
+      await transport.replyText(msg.messageId, reply);
+    });
     return true;
   }
 
@@ -187,6 +199,36 @@ export async function handleFeishuCommand(
         `上下文: ${ctxLine}`,
       ].join("\n"),
     );
+    return true;
+  }
+
+  if (command.name === "mcp") {
+    // 私聊门（fail-closed）：报告含配置路径与会话状态，群聊里发会暴露给全群（与 /setup 同口径）
+    if (msg.chatType !== "p2p") {
+      await transport.replyText(msg.messageId, "/mcp 仅支持在与机器人的私聊中使用（报告含配置路径与会话状态）。");
+      return true;
+    }
+    // 身份门（fail-closed）：拿不到发送者身份一律拒绝，与 /compact、/search 同口径
+    const sender = String(msg.senderOpenId ?? "").trim();
+    if (!sender) {
+      await transport.replyText(msg.messageId, "无法确认发送者身份，已拒绝执行（fail-closed）。");
+      return true;
+    }
+    // owner 门（fail-closed）：只查本人会话的工作区配置，接线异常导致 key 与身份不一致时宁可拒绝
+    if (key !== `p2p:${sender}`) {
+      await transport.replyText(msg.messageId, "无法确认该会话属于你本人，已拒绝执行（fail-closed）。");
+      return true;
+    }
+    // 与 /status 共用工作区，读取同一个 key 的快照，禁止为查询新建会话或访问服务。
+    const workspaceCwd = conversations.getStatus(key).cwd;
+    let snapshot: McpSessionStatus | undefined;
+    try {
+      snapshot = conversations.getMcpStatus?.(key);
+    } catch {
+      debugLog("feishu.mcp.snapshot_unavailable", { fallback: "config" });
+    }
+    const report = await buildMcpStatusReport(workspaceCwd, snapshot);
+    await transport.replyText(msg.messageId, report);
     return true;
   }
 
