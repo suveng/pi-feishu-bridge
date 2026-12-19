@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import { parseGroupKeywords } from "./group-trigger.ts";
 import { resolveRootDir } from "./instance.ts";
+import { CARD_UPDATE_INTERVAL_MS, cardUpdateInterval } from "./card-update-policy.ts";
 
 /** 运行时可改配置白名单（不含密钥/连接通道） */
 export const RUNTIME_CONFIG_KEYS = [
@@ -16,9 +17,7 @@ export const RUNTIME_CONFIG_KEYS = [
   "streamPrintStep",
   "streamPushIntervalMs",
   "messageDelivery",
-  "progressMode",
-  "progressMaxLines",
-  "progressTimeoutSeconds",
+  "subagentStatusCard",
 ] as const;
 
 export type RuntimeConfigKey = (typeof RUNTIME_CONFIG_KEYS)[number];
@@ -41,19 +40,8 @@ export type RuntimeConfigView = {
    * - interrupt：立即打断当前生成，用新消息开新一轮
    */
   messageDelivery?: "queue" | "interrupt";
-  /**
-   * 工具执行过程展示档位（默认 off）：
-   * - off：不展示，等价于改造前
-   * - steps：累积清单（工具名 + 命令 + 耗时 + 成败）
-   * - smart：精简清单，只留耗时 ≥60s 的过程（最多 20 条），运行中条目 30s 刷一次
-   * - action：只显示当前这一个工具
-   * - timeout：平时不显示，单个工具超阈值才提示
-   */
-  progressMode?: "off" | "steps" | "smart" | "action" | "timeout";
-  /** 清单最多保留多少行，超出折叠（默认 50） */
-  progressMaxLines?: number;
-  /** 超过该秒数才显示耗时（默认 30） */
-  progressTimeoutSeconds?: number;
+  /** 派发时的子代理人数状态卡：auto（默认）| off */
+  subagentStatusCard?: "auto" | "off";
   [key: string]: unknown;
 };
 
@@ -108,12 +96,11 @@ export function parseRuntimeConfigValue(key: string, raw: string): ParseResult {
       }
       return { ok: true, value: text as "queue" | "interrupt" };
     }
-    case "progressMode": {
-      const allowed = ["off", "steps", "smart", "action", "timeout"] as const;
-      if (!(allowed as readonly string[]).includes(text)) {
-        return { ok: false, error: "progressMode 仅支持 off | steps | smart | action | timeout" };
+    case "subagentStatusCard": {
+      if (text !== "auto" && text !== "off") {
+        return { ok: false, error: "subagentStatusCard 仅支持 auto | off" };
       }
-      return { ok: true, value: text as (typeof allowed)[number] };
+      return { ok: true, value: text as "auto" | "off" };
     }
     case "groupAlsoOnReply":
     case "ignoreBotMessages":
@@ -126,26 +113,18 @@ export function parseRuntimeConfigValue(key: string, raw: string): ParseResult {
       if (!text) return { ok: false, error: "reactEmoji 不能为空" };
       return { ok: true, value: text };
     }
-    case "streamPrintFrequencyMs":
-    case "streamPrintStep":
     case "streamPushIntervalMs": {
+      const n = Number(text);
+      if (n !== cardUpdateInterval(n)) {
+        return { ok: false, error: `${key} 必须是 ${CARD_UPDATE_INTERVAL_MS} 到 2147483647 之间的整数（毫秒）` };
+      }
+      return { ok: true, value: n };
+    }
+    case "streamPrintFrequencyMs":
+    case "streamPrintStep": {
       const n = Number.parseInt(text, 10);
       if (!Number.isFinite(n) || n <= 0) {
         return { ok: false, error: `${key} 必须是正整数` };
-      }
-      return { ok: true, value: n };
-    }
-    case "progressMaxLines": {
-      const n = Number.parseInt(text, 10);
-      if (!Number.isFinite(n) || n < 3 || n > 100) {
-        return { ok: false, error: "progressMaxLines 必须是 3-100 的整数" };
-      }
-      return { ok: true, value: n };
-    }
-    case "progressTimeoutSeconds": {
-      const n = Number.parseInt(text, 10);
-      if (!Number.isFinite(n) || n <= 0) {
-        return { ok: false, error: "progressTimeoutSeconds 必须是正整数" };
       }
       return { ok: true, value: n };
     }
@@ -192,6 +171,8 @@ export function applyRuntimeOverrides<T extends RuntimeConfigView>(
     if (value === undefined) continue;
     if (key === "groupKeywords") {
       (next as any).groupKeywords = parseGroupKeywords(value);
+    } else if (key === "streamPushIntervalMs") {
+      next.streamPushIntervalMs = cardUpdateInterval(value);
     } else {
       (next as any)[key] = value;
     }
@@ -271,15 +252,12 @@ export function formatRuntimeConfig(cfg: RuntimeConfigView, overrides?: RuntimeO
     `streamingReply: ${cfg.streamingReply !== false}${mark("streamingReply")}`,
     `streamPrintFrequencyMs: ${cfg.streamPrintFrequencyMs ?? ""}${mark("streamPrintFrequencyMs")}`,
     `streamPrintStep: ${cfg.streamPrintStep ?? ""}${mark("streamPrintStep")}`,
-    `streamPushIntervalMs: ${cfg.streamPushIntervalMs ?? ""}${mark("streamPushIntervalMs")}`,
+    `streamPushIntervalMs: ${cardUpdateInterval(cfg.streamPushIntervalMs)}${mark("streamPushIntervalMs")}`,
     `messageDelivery: ${cfg.messageDelivery ?? "queue"}${mark("messageDelivery")}`,
-    `progressMode: ${cfg.progressMode ?? "off"}${mark("progressMode")}`,
-    `progressMaxLines: ${cfg.progressMaxLines ?? 50}${mark("progressMaxLines")}`,
-    `progressTimeoutSeconds: ${cfg.progressTimeoutSeconds ?? 30}${mark("progressTimeoutSeconds")}`,
+    `subagentStatusCard: ${cfg.subagentStatusCard ?? "auto"}${mark("subagentStatusCard")}`,
     "",
     "修改: /config <key> <value>",
     "也可直接发 /delivery 弹卡片切换 messageDelivery",
-    "progressMode 也可用 Pi 侧 /feishu progress <值> 修改",
     "清除: /config clear <key|all>",
     `可改项: ${RUNTIME_CONFIG_KEYS.join(", ")}`,
   ].join("\n");

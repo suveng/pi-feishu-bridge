@@ -20,8 +20,10 @@ import {
   ensureCollection,
   findCollection,
   formatCollectionList,
+  isCollectionClosed,
   readCollections,
   removeCollectionRecord,
+  reopenCollection,
   writeCollectionsSafe,
 } from "./collections.ts";
 import {
@@ -111,6 +113,8 @@ export type PoolCommand =
    * 与 rename 的差别只有一条：目标已存在时 rename 拒绝、merge 允许。
    */
   | { kind: "collection-merge"; from: string; to: string }
+  /** `/collection-reopen <集名>`：把自动关闭的任务集改回活跃，否则它收不进新任务 */
+  | { kind: "collection-reopen"; name: string }
   /** `/pool-add [池] [任务集]`：把会话里存下的需求草稿落库成规划中任务 */
   | { kind: "add"; pool: PoolName; collection: string }
   /** `/pool-add` 不带参数：先看草稿再选池选集（卡片） */
@@ -284,6 +288,13 @@ export function parsePoolCommand(text: string): PoolCommand | undefined {
     }
     case "collection-list":
       return rest ? undefined : { kind: "collection-list" };
+    case "collection-reopen": {
+      // `/collection-reopen <任务集名字>`：集名允许带空格，整段都是集名；
+      // 不带参数时返回 undefined（上层提示用法），不从命令里猜要重开哪一个
+      const tokens = rest.split(" ").filter(Boolean);
+      if (tokens.length === 0) return undefined;
+      return { kind: "collection-reopen", name: tokens.join(" ") };
+    }
     case "task-move": {
       // `/task-move <任务ID> <任务集名字>`（集名字允许带空格，取后两段之前的部分作 ID）
       const tokens = rest.split(" ").filter(Boolean);
@@ -433,6 +444,10 @@ export function createPlannedTask(
     // 任务集与池解耦（2026-12-03）：带集入池只登记集名，任务自己的 pool 照旧来自 input.pool
     const ensured = ensureCollection(poolRoot, collection, input.now);
     if (!ensured.ok) return { ok: false, error: ensured.error };
+    // 已关闭的集是发版完成后的冻结态：建任务直接落进去等于往台账里塞人，一律拒（2026-12-14）
+    if (isCollectionClosed(poolRoot, collection)) {
+      return { ok: false, error: `任务集「${collection}」已关闭，不能再收任务；换一个活跃的任务集或新建一个` };
+    }
   }
   const nowIso = input.now.toISOString();
   const manifest: Record<string, unknown> = {
@@ -767,6 +782,10 @@ export function moveTaskToCollection(
   // 任务集不属于池：建集时只传名字（任务自己的 pool 保持不变，可跨池归集）
   const ensured = ensureCollection(poolRoot, name, now);
   if (!ensured.ok) return { ok: false, error: ensured.error };
+  // 已关闭的集不能再收任务（2026-12-14）：/task-move 文本命令走这里，先前只有归集卡那边拦
+  if (isCollectionClosed(poolRoot, name)) {
+    return { ok: false, error: `任务集「${name}」已关闭，不能再收任务；新建一个活跃的任务集再移入` };
+  }
   data.collection = name;
   data.updated_at = now.toISOString();
   writeFileAtomic(join(dir, "manifest.json"), `${JSON.stringify(data, null, 2)}\n`);
@@ -1406,6 +1425,16 @@ export function runPoolCommand(
       if (!renamed.ok) return renamed.error ?? "任务集改名失败";
       return `已把任务集「${command.from}」改名为「${command.to}」，其下 ${renamed.moved} 个任务一并换名。`;
     }
+    case "collection-reopen": {
+      // 自动关集（集内需求全部发生产就会关）的反向入口：人工发版后想再往同一个集收任务时用
+      const reopened = reopenCollection(pool.root, command.name, new Date(), {
+        reopenedBy: requesterOpenId,
+        reopenedByName: requester,
+      });
+      if (!reopened.ok) return reopened.error ?? "重开任务集失败";
+      if (reopened.already) return `任务集「${command.name}」本来就是活跃的，不用重开。`;
+      return `已重开任务集「${command.name}」，现在可以往里放任务了。`;
+    }
     case "collection-delete": {
       const deleted = deleteCollection(pool.root, command.collection, command.force, new Date());
       if (!deleted.ok) return deleted.error ?? "删除任务集失败";
@@ -1423,9 +1452,14 @@ export function runPoolCommand(
     case "collection-new": {
       const ensured = ensureCollection(pool.root, command.name, new Date());
       if (!ensured.ok) return ensured.error;
-      return ensured.created
-        ? `已新建任务集「${command.name}」。用 /task-move <任务ID> ${command.name} 把任务放进去（任务集与池无关，可加任意池的任务）。`
-        : `任务集「${command.name}」已存在，不用重复建。`;
+      if (ensured.created) {
+        return `已新建任务集「${command.name}」。用 /task-move <任务ID> ${command.name} 把任务放进去（任务集与池无关，可加任意池的任务）。`;
+      }
+      // 同名集已存在：已关闭的要明说不能收人（2026-12-14），否则「不用重复建」会让人以为拓它就能归集
+      if (isCollectionClosed(pool.root, command.name)) {
+        return `任务集「${command.name}」已关闭，不能再收任务：换个名字建新的，或先在面板任务集页把它删掉。`;
+      }
+      return `任务集「${command.name}」已存在，不用重复建。`;
     }
     case "collection-list":
       return formatCollectionList(pool.root, readPoolTasks(pool.root));

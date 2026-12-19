@@ -2,7 +2,7 @@
  * 回复呈现：
  * - 默认 CardKit streaming_mode：客户端逐字打印（print_step=1）
  * - 关闭流式时：先「回复中」卡，结束一次写入全文
- * - 不展示工具/阶段过程
+ * - 主卡状态栏与执行过程由 ReplyCardProgress 分别驱动
  */
 import { randomUUID } from "node:crypto";
 import {
@@ -12,7 +12,8 @@ import {
   type ReplyCardStatus,
 } from "./card-builder.ts";
 import { CardKitStream, type CardKitTarget } from "./cardkit-stream.ts";
-import { ProgressTracker, progressNeedsElement } from "./progress-note.ts";
+import { ReplyCardProgress } from "./reply-card-progress.ts";
+export { extractSubagentResultInfo } from "./reply-card-progress.ts";
 import { resolveStreamOptions, type ReplyCardStreamOptions } from "./reply-card-options.ts";
 import { loadConfig } from "./config.ts";
 import { debugLog } from "./debug.ts";
@@ -66,6 +67,7 @@ export type ReplyCardSink = {
   readonly bodyText: string;
   /** 当前工具执行过程清单（停止回调要把同样的内容放回响应卡，否则清单会被刷没） */
   readonly progressText: string;
+  readonly progressSteps?: ReturnType<ReplyCardProgress["stepDetails"]>;
   /** 是否停在「等用户选择」的暂停态（askUser 出临界区前必须为 false） */
   readonly paused: boolean;
   updateFromEvent(event: unknown): void;
@@ -77,9 +79,11 @@ export type ReplyCardSink = {
   pauseForAsk(note?: string): Promise<void>;
   /** 问答结束：把暂停卡翻成「已选择」，再开一段新的回复卡 */
   resume(): Promise<void>;
+  /** 可选：外部子任务状态源（由会话级 monitor 提供，优先于本地 tool 事件横幅） */
+  setSubagentStatusSource?(source?: () => string): void;
 };
 
-/** 转发给外部：卡片流式与过程展示的参数都在 reply-card-options.ts 里解析 */
+/** 转发给外部：流式回复的参数在 reply-card-options.ts 里解析 */
 export type { ReplyCardStreamOptions } from "./reply-card-options.ts";
 
 type ReplyCardTransport = {
@@ -153,10 +157,7 @@ export class ReplyCard implements ReplyCardSink {
   /** 停在「等用户选择」的中间态；askUser 出临界区前必须消掉 */
   get paused() { return this.status === "paused"; }
   private cardkit: CardKitStream | undefined;
-  /** 工具执行过程清单；off 档也建一个但不能渲染，省得到处判空 */
-  private readonly tracker: ProgressTracker;
-  /** 收尾后冻结：轮末还会来事件，不能再改清单，否则定格的执行记录会变 */
-  private trackerFrozen = false;
+  private readonly progress: ReplyCardProgress;
   private readonly streamOpts: ReturnType<typeof resolveStreamOptions>;
   private readonly key: string;
   private readonly target: ReplyCardTarget;
@@ -173,20 +174,25 @@ export class ReplyCard implements ReplyCardSink {
     this.target = typeof target === "string" ? { replyToMessageId: target } : target;
     this.transport = transport;
     this.streamOpts = resolveStreamOptions(streamOptions);
-    this.tracker = new ProgressTracker({
-      mode: this.streamOpts.progressMode,
-      maxLines: this.streamOpts.progressMaxLines,
-      timeoutSeconds: this.streamOpts.progressTimeoutSeconds,
-    });
+    this.progress = new ReplyCardProgress(this.key, this.runId);
   }
 
   /** 当前过程清单文本（停止回调里要把同样的内容放回响应卡，否则清单会闪没） */
   get progressText(): string {
-    return this.tracker.render() ?? "";
+    return this.progress.progressText;
+  }
+
+  get progressSteps() {
+    return this.progress.stepDetails();
   }
 
   get messageId() {
     return this.segmentMessageId;
+  }
+
+  /** 由会话适配器注入：优先使用会话级子任务快照生成横幅（本地 tool 事件仍作兜底） */
+  setSubagentStatusSource(source?: () => string) {
+    this.progress.setSubagentStatusSource(source);
   }
 
   async start() {
@@ -206,6 +212,7 @@ export class ReplyCard implements ReplyCardSink {
               status: "done",
               body: text,
               title: this.title,
+              steps: this.progress.stepDetails(),
             }),
           );
           this.segmentMessageId = id;
@@ -218,23 +225,14 @@ export class ReplyCard implements ReplyCardSink {
           runId: this.runId,
           title: this.title,
           note: this.note,
-          progressEnabled: progressNeedsElement(this.streamOpts.progressMode),
-          // steps / smart 档清单有多行，收进折叠面板；action / timeout 档只有一行，展开更直接
-          progressCollapsed:
-            this.streamOpts.progressMode === "steps" || this.streamOpts.progressMode === "smart",
+          subagentsEnabled: true,
           onOutboundMessageId: (id) => {
             this.segmentMessageId = id;
             this.transport.rememberOutboundMessageId?.(id);
           },
         },
       );
-      // 清单由 tick 驱动刷新：Pi 在单个工具运行期间不发任何事件，
-      // 只有让 CardKitStream 每次 tick 主动取数，timeout 档的「已执行 Ns」才会长。
-      // title 是折叠面板收起后唯一能看到的一行，必须跟 body 一起取。
-      this.cardkit.setProgressSource(() => ({
-        title: this.tracker.renderTitle(),
-        body: this.tracker.render() ?? "",
-      }));
+      this.progress.bind(this.cardkit, () => this.status === "running");
       debugLog("feishu.reply_card.cardkit_ready", {
         key: this.key,
         runId: this.runId,
@@ -284,38 +282,8 @@ export class ReplyCard implements ReplyCardSink {
     throw new Error("卡片发送目标缺失：既没有 chatId 也没有 replyToMessageId");
   }
 
-  /**
-   * 处理 Pi 会话事件，维护工具执行清单（本改造的核心）。
-   *
-   * 只更新内存里的清单状态，不发网络请求：
-   * 卡片推送交给 CardKitStream 的 tick 定时器节流，避免工具密集切换时打爆卡片接口。
-   */
   updateFromEvent(event: unknown) {
-    if (this.trackerFrozen || this.tracker.mode === "off") return;
-    if (!event || typeof event !== "object") return;
-    const e = event as {
-      type?: string;
-      toolCallId?: string;
-      toolName?: string;
-      args?: unknown;
-      isError?: boolean;
-    };
-    if (e.type === "tool_execution_start") {
-      this.tracker.start(String(e.toolCallId ?? ""), String(e.toolName ?? "tool"), e.args);
-      debugLog("feishu.progress.tool_start", {
-        key: this.key,
-        runId: this.runId,
-        toolCallId: e.toolCallId,
-        toolName: e.toolName,
-        steps: this.tracker.size,
-      });
-      return;
-    }
-    if (e.type === "tool_execution_end") {
-      this.tracker.end(String(e.toolCallId ?? ""), e.isError !== true);
-      return;
-    }
-    // 其余事件（text_delta / message_end 等）与过程清单无关
+    this.progress.updateFromEvent(event);
   }
 
   append(delta: string) {
@@ -386,6 +354,7 @@ export class ReplyCard implements ReplyCardSink {
             note,
             body: sanitizeBody(this.body),
             title: this.title,
+            steps: this.progress.stepDetails(),
           }),
         );
       } catch (error) {
@@ -411,10 +380,12 @@ export class ReplyCard implements ReplyCardSink {
     await this.start();
   }
 
-  /** 把暂停卡翻成「已选择」：否则它会永远停在「等你选择」 */
+  /** 把暂停卡翻成「已选择 / 续见下方回复」：否则它会永远停在「等你选择」 */
   private async markAnswered() {
+    const answeredNote = "已作答，续见下方回复";
+    this.note = answeredNote;
     if (this.cardkit) {
-      await this.cardkit.updateFinal("answered", this.note);
+      await this.cardkit.updateFinal("answered", answeredNote);
       return;
     }
     if (!this.segmentMessageId) return;
@@ -425,7 +396,7 @@ export class ReplyCard implements ReplyCardSink {
           key: this.key,
           runId: this.runId,
           status: "answered",
-          note: this.note,
+          note: answeredNote,
           body: sanitizeBody(this.body),
           title: this.title,
         }),
@@ -489,29 +460,18 @@ export class ReplyCard implements ReplyCardSink {
     unregisterLiveCard(this);
     const wasPaused = this.status === "paused";
     this.status = status;
-    this.note = note ?? defaultFinalNote(status);
-    // 中断兜底（必需）：session.abort() 不保证发出 tool_execution_end，
-    // 不收尾的话用户按了停止，清单还显示 ⏳，看起来仍在跑。
-    // 冻结在 abortAll 之后：轮末残留事件不得再改这份定格的执行记录。
-    if (this.tracker.abortAll() > 0) {
-      debugLog("feishu.reply_card.progress_aborted", {
-        key: this.key,
-        runId: this.runId,
-        status,
-        steps: this.tracker.size,
-      });
-    }
-    this.trackerFrozen = true;
+    this.note = this.progress.withMetrics(note ?? defaultFinalNote(status));
+    this.progress.freeze(status);
 
     if (this.cardkit) {
       const mapped = status === "failed" ? "failed" : status === "stopped" ? "stopped" : "done";
       if (wasPaused) {
         // 暂停时就已经收过尾（streaming 已关），这里只需再刷一次 header/正文
-        await this.cardkit.updateFinal(mapped, this.note);
+        await this.cardkit.updateFinal(mapped, this.note, this.progress.stepDetails());
         return;
       }
       // 同一张 CardKit 卡上关闭流式并更新 header（回复/已停止/出错了）
-      await this.cardkit.close(this.body, mapped, this.note);
+      await this.cardkit.close(this.body, mapped, this.note, this.progress.stepDetails());
       return;
     }
 
@@ -524,9 +484,10 @@ export class ReplyCard implements ReplyCardSink {
             key: this.key,
             runId: this.runId,
             status,
-            note: status === "done" ? undefined : this.note,
+            note: this.note,
             body: sanitizeBody(this.body),
             title: this.title,
+            steps: this.progress.stepDetails(),
           }),
         );
       } catch (error) {

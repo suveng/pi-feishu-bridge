@@ -12,7 +12,12 @@
  */
 import { debugLog } from "./debug.ts";
 import { loadConfig } from "./config.ts";
-import { ensureCollection, formatCollectionList, readCollections } from "./collections.ts";
+import {
+  ensureCollection,
+  formatCollectionList,
+  isCollectionClosed,
+  readCollections,
+} from "./collections.ts";
 import type { ArgFormData } from "./arg-forms.ts";
 import {
   allStageTasks,
@@ -46,6 +51,9 @@ import { pageOfForm, type PanelMember } from "./pool-panel-types.ts";
 // 清单组装抽到 pool-panel-list.ts（本文件已接近 500 行硬上限）：
 // 首屏、「返回任务池」、看全部/看临时池/看版本池与翻页共用同一次读盘
 import { buildTaskListView, poolPanelStatsOf, readPoolPanelStats } from "./pool-panel-list.ts";
+// 任务集页与重开动作在同层文件里（本文件已接近 500 行上限）：这里 import 后原样再导出，
+// 因为外部 4 个文件都从 pool-panel-actions.ts 取它们（历史路径，不动调用方）
+import { handleCollectionReopen, renderCollectionsPage } from "./pool-panel-collections.ts";
 import { openVersionNames, readVersions } from "./versions.ts";
 import { resolveUserName } from "./user-name.ts";
 import type { FeishuCardAction } from "./types.ts";
@@ -57,6 +65,7 @@ export { LIST_PAGE_SIZE } from "./pool-panel-list.ts";
 
 /** 参数表单要的选项数据（与斜杠命令的参数卡片共用同一份结构） */
 export function readArgFormData(root: string): ArgFormData {
+  const all = readCollections(root);
   return {
     planning: readPoolTasks(root),
     promoted: promotedTaskList(root).map((task) => ({
@@ -67,7 +76,11 @@ export function readArgFormData(root: string): ArgFormData {
       // 未归集的也能在这里归集（2026-12-06 黄智样：所有任务都要能移到另一个任务集）。
       collection: task.collection,
     })),
-    collections: readCollections(root).map((item) => ({ name: item.name })),
+    // collections = 全部集（含已关闭）：改名 / 删除 / 合并源集 / 完成版本都要能选到已关闭的集，
+    // 冻结的是「收新成员」，不是「管理入口」本身。
+    collections: all.map((item) => ({ name: item.name })),
+    // activeCollections = 只留活跃：收任务的「目标集」只能选它们（选已关闭的会被提交端拒掉）
+    activeCollections: all.filter((item) => item.state !== "已关闭").map((item) => ({ name: item.name })),
     versions: readVersions(root).map((item) => ({ name: item.name, state: item.state })),
   };
 }
@@ -132,34 +145,11 @@ export function renderTaskListPanel(
 }
 
 /**
- * 任务集页的清单视图：集名清单 + 每行两个按钮（看集内任务 / 删除）。
- * 删集成功后要回到同一页并带结果提示，所以抽成函数，避免两处各拼一遍。
+ * 任务集页清单视图（含「重开」按钮）与重开动作已抽到 pool-panel-collections.ts：
+ * 本文件已接近 500 行硬上限，而任务集页只关心台账与集内任务统计。
+ * 这里保留再导出，对外调用方（card-actions / message-commands / pool-panel-callbacks）不用改。
  */
-export function renderCollectionsPage(
-  root: string,
-  cwd: string,
-  notice?: PoolPanelNotice,
-): Record<string, unknown> {
-  // 任务集统计要含已推进任务：否则「加入任务池后已推进」的需求在集里也算成 0 条
-  const tasks = allStageTasks(root);
-  const names = readCollections(root).map((item) => item.name);
-  const items: PoolPanelViewItem[] = [{ kind: "text", content: formatCollectionList(root, tasks) }];
-  for (const name of names) {
-    items.push({
-      kind: "buttons",
-      buttons: [
-        { label: `看「${name}」`, action: { op: "collection-detail", name } },
-        { label: "删除", action: { op: "collection-delete-pick", name } },
-      ],
-    });
-  }
-  return renderPoolPanel(root, {
-    page: "collections",
-    view: { title: `任务集（${names.length} 个）`, content: "", items },
-    notice,
-    cwd,
-  });
-}
+export { renderCollectionsPage, handleCollectionReopen };
 
 /** 面板按钮的统一入口：返回值即替换原卡片的卡片；undefined 表示这次不刷新 */
 export async function handlePoolPanelAction(input: {
@@ -210,8 +200,10 @@ export async function handlePoolPanelAction(input: {
       });
     }
     // 草稿卡：任务集能下拉就不让手打（2026-12-03 用户要求「能下拉的都下拉」），
-    // 没有现成任务集时保留下拉里的「不归集」，避免字段消失
-    const collections = readCollections(root).map((item) => ({ name: item.name }));
+    // 只列活跃集：已关闭的集收不进新任务，列出来只会让用户选了被拒
+    const collections = readCollections(root)
+      .filter((item) => item.state !== "已关闭")
+      .map((item) => ({ name: item.name }));
     return buildDraftIntakeCard(draft, isDraftStale(draft), draft.createdAt, { collections });
   }
 
@@ -242,14 +234,22 @@ export async function handlePoolPanelAction(input: {
   if (panelAction.op === "collection-new") {
     // 任务集与池解耦（2026-12-03）：建集只给名字，不再有「挂在哪个池」
     const created = ensureCollection(root, panelAction.name, new Date());
-    const notice: PoolPanelNotice = created.ok
-      ? {
-          level: "success",
-          content: created.created
-            ? `已建任务集「${panelAction.name.trim()}」（独立分组，可加任意池的任务）。归集点「移入任务集」`
-            : `任务集「${panelAction.name.trim()}」已存在，不用重复建`,
-        }
-      : { level: "error", content: `建任务集失败：${created.error}` };
+    // 同名集已存在时不能一律说「不用重复建」：已关闭的同名集收不进任务（2026-12-14），
+    // 提示必须说清是「冻结」而不是「已就绪」，否则用户会以为建好了、直接拿它归集
+    const sameNameClosed = created.ok && !created.created && isCollectionClosed(root, panelAction.name);
+    const notice: PoolPanelNotice = !created.ok
+      ? { level: "error", content: `建任务集失败：${created.error}` }
+      : sameNameClosed
+        ? {
+            level: "error",
+            content: `任务集「${panelAction.name.trim()}」已关闭，不能再收任务：换个名字建新的，或先在任务集页把它删掉`,
+          }
+        : {
+            level: "success",
+            content: created.created
+              ? `已建任务集「${panelAction.name.trim()}」（独立分组，可加任意池的任务）。归集点「移入任务集」`
+              : `任务集「${panelAction.name.trim()}」已存在，不用重复建`,
+          };
     debugLog("feishu.pool.panel_collection_new", { ok: created.ok, created: created.created });
     return renderPoolPanel(root, { page: "collections", notice, cwd: input.cwd });
   }
@@ -321,6 +321,16 @@ export async function handlePoolPanelAction(input: {
           }
         : { level: "error", content: `删除任务集失败：${deleted.error ?? "未知原因"}` },
     );
+  }
+
+  if (panelAction.op === "collection-reopen") {
+    // 自动关集（集内需求全部发生产）的反向入口：人工发版后想再往同一个集收任务时用
+    return handleCollectionReopen({
+      root,
+      cwd: input.cwd,
+      name: panelAction.name,
+      operatorOpenId: input.action.operatorOpenId,
+    });
   }
 
   // ---------- 单任务 CRUD（2026-12-03 补齐）：详情 / 集内明细 / 改名 / 移出集 / 删除 / 回收站 ----------
@@ -431,7 +441,7 @@ export async function handlePoolPanelAction(input: {
     });
   }
 
-  // op === "new"：直接建一条规划中任务（任务集可选，空串 = 不归集）
+  // op === "new"：直接建一条规划中任务（任务集必选；池已退役，统一写临时池）
   // 注意：这里必须显式判 op，不能当兜底 —— 之前写成兜底，任何未处理的新 op 都会建出一条空任务
   // 用字符串化的 op 比较：卡片可能来自旧版本 daemon，运行时会出现联合类型里没有的取值
   const opName: string = panelAction.op;
@@ -446,6 +456,14 @@ export async function handlePoolPanelAction(input: {
       },
     });
   }
+  if (!panelAction.collection.trim()) {
+    // 无 transport 的兜底分支同样拦空集：两个入口口径必须一致，不然后台会建出无人管的任务
+    return renderPoolPanel(root, {
+      cwd: input.cwd,
+      page: "tasks",
+      notice: { level: "error", content: "建任务必须先选任务集：先建一个任务集，再回来建任务。" },
+    });
+  }
   const created = createPlannedTask(root, {
     desc: panelAction.desc,
     pool: panelAction.pool,
@@ -457,7 +475,7 @@ export async function handlePoolPanelAction(input: {
   const notice: PoolPanelNotice = created.ok
     ? {
         level: "success",
-        content: `已加入${panelAction.pool}${panelAction.collection ? `（任务集：${panelAction.collection}）` : ""}：${created.id}，状态：规划中。点「推进到版本」把它推进到版本。`,
+        content: `已建任务 ${created.id}（任务集：${panelAction.collection}），状态：规划中。`,
       }
     : { level: "error", content: `建任务失败：${created.error}` };
   debugLog("feishu.pool.panel_new", { ok: created.ok, id: created.id, collection: panelAction.collection });
