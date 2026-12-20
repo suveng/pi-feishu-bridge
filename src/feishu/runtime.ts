@@ -82,6 +82,16 @@ export type CompactConversationResult =
   | { status: "nothing"; message: string }
   | { status: "failed"; message: string };
 
+/** 单轮真实来源，随队列项传递，不能用群内最新一条消息覆盖。 */
+export type TurnOrigin = {
+  appId: string;
+  chatId: string;
+  messageId: string;
+  senderOpenId: string;
+  chatType: "p2p" | "group";
+  topic: boolean;
+};
+
 export type ConversationTimeouts = {
   /** Seconds before a long-running turn sends a non-fatal notice (0 disables). */
   promptNotifySec?: number;
@@ -114,6 +124,7 @@ export interface ConversationRuntime {
     onReply: (text: string) => Promise<void>,
     status?: ReplyCardSink,
     onDelta?: (delta: string) => void,
+    origin?: TurnOrigin,
   ): Promise<void>;
 
   /** 供 /status 使用 */
@@ -125,6 +136,9 @@ export interface ConversationRuntime {
    * 那时重启会把别的会话的「回复中」卡片打断。老实现可以不实现（调用方退回 getStatus）。
    */
   hasAnyActiveRun?(): boolean;
+
+  /** 不创建会话；没有绑定则不读写任何草稿。 */
+  getSessionId?(key: string): Promise<string | undefined>;
 
   /** 只读当前 key 的已加载会话，不为状态查询启动 Pi 或连接 MCP。 */
   getMcpStatus?(key: string): McpSessionStatus | undefined;
