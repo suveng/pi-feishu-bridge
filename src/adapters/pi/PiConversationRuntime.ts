@@ -4,7 +4,8 @@ import { loadConfig } from "../../feishu/config.ts";
 import { debugLog } from "../../feishu/debug.ts";
 import { waitForPrompt } from "../../feishu/prompt-timeout.ts";
 import type { ReplyCardSink } from "../../feishu/reply-card.ts";
-import type { ConversationRuntime, StopConversationResult } from "../../feishu/runtime.ts";
+import { openTurn, verifiedText } from "./turn-output.ts";
+import type { ConversationRuntime, StopConversationResult, TurnOrigin } from "../../feishu/runtime.ts";
 import type { FeishuUiNotifyPayload } from "../../feishu/ui-notify.ts";
 import { renderSubagentBanner } from "../../feishu/subagent-status.ts";
 import { ReplyActivity } from "./reply-activity.ts";
@@ -68,6 +69,7 @@ export class PiConversationRuntime extends PiSessionCommands implements Conversa
     onReply: (text: string) => Promise<void>,
     status?: ReplyCardSink,
     onDelta?: (delta: string) => void,
+    origin?: TurnOrigin,
   ) {
     // 生成中又收到新消息的处理策略（全局运行时配置 messageDelivery）：
     // queue（默认）= 只排队等上一轮跑完；interrupt = 同时掰掉上一轮，让它快速收敛后再跑本轮。
@@ -76,6 +78,7 @@ export class PiConversationRuntime extends PiSessionCommands implements Conversa
     const interrupt = this.isInterruptDelivery();
     if (interrupt) void this.interruptActiveRun(key);
     const runTurn = async () => {
+      let turn: ReturnType<typeof openTurn> | undefined;
       try {
       debugLog("feishu.prompt.start", { key, textLength: userText.length, imageCount: images.length });
       // 斜杠命令透传留痕：桥接自身不认的命令（如 /kb 查、/req 新）连同 `/` 原样交给模型，
@@ -86,6 +89,7 @@ export class PiConversationRuntime extends PiSessionCommands implements Conversa
         debugLog("feishu.command.forwarded", { key, command: forwarded.split(/\s+/)[0] });
       }
       const session = await this.ensureSessionFresh(key);
+      turn = openTurn(session.sessionId, this.getWorkspace(key), origin);
       const run: ActiveRun = { session, runId: status?.runId, stopped: false, status, onDelta, askHistory: [] };
       this.activeRuns.set(key, run);
       // 实际轮到本次请求时再绑定，避免排队的卡片读到上一轮的进度。
@@ -112,9 +116,10 @@ export class PiConversationRuntime extends PiSessionCommands implements Conversa
       let unsub: (() => void) | undefined;
       let deltaCount = 0;
       let deltaChars = 0;
-      if (onDelta) {
-        const userOnDelta = onDelta;
+      if (onDelta || status?.append) {
+        const userOnDelta = onDelta ?? ((delta: string) => status?.append(delta));
         run.onDelta = (delta: string) => {
+          if (turn?.output.hold) return;
           deltaCount += 1;
           deltaChars += delta.length;
           userOnDelta(delta);
@@ -155,7 +160,10 @@ export class PiConversationRuntime extends PiSessionCommands implements Conversa
         baselineMessageCount,
         grew,
       });
-      const answer = composeTurnAnswer({ freshAnswer, uiNotifyText, failureNotice });
+      // 扩展核验后的定稿优先（main）；没有定稿时用本轮回答 + 失败提示（本 PR）
+      const finalText = verifiedText(turn.output);
+      const answer = finalText || composeTurnAnswer({ freshAnswer, uiNotifyText, failureNotice });
+      if (finalText) status?.ensureFinal?.(finalText, true);
       debugLog("feishu.prompt.done", {
         key,
         answerLength: answer.length,
@@ -170,6 +178,7 @@ export class PiConversationRuntime extends PiSessionCommands implements Conversa
       // onReply（ReplyCard.completeWithAnswer）已切到 done；此处仅兜底
       await status?.finish("done");
       } finally {
+        turn?.close();
         this.afterSubagentTurn(key);
       }
     };
@@ -179,7 +188,7 @@ export class PiConversationRuntime extends PiSessionCommands implements Conversa
       debugLog("feishu.prompt.error", { key, error: message });
       // 错误也写进同一张卡；onReply 若已是 completeWithAnswer 会 no-op（status 非 running）
       if (status && "ensureFinal" in status && typeof (status as any).ensureFinal === "function") {
-        (status as any).ensureFinal(`出错了：${message}`);
+        status.ensureFinal(`出错了：${message}`, true);
         await status.finish("failed", message);
       } else {
         await status?.finish("failed", message);
