@@ -70,6 +70,15 @@ test("clampViewportLines 严格守住最大行数与字节上限，并修补被�
   assert.match(outLines[0], /更早过程已滚动省略/);
   assert.equal(outLines.filter((line) => line.trim() === "```").length % 2, 0);
 
+  const languageFence = clampViewportLines(
+    ["step 1", "```ts", "const a = 1", "const b = 2", "const c = 3", "```"],
+    4,
+    2000,
+  );
+  const languageLines = languageFence.split("\n");
+  assert.ok(languageLines.includes("```ts"), "裁剪进代码块时必须保留原语言围栏");
+  assert.ok(languageLines.length <= 4, `带语言围栏时行数超出上限: ${languageLines.length}`);
+
   const byteClamped = clampViewportLines(
     Array.from({ length: 10 }, (_, i) => `中文日志行-${i}-${"很长".repeat(40)}`),
     10,
@@ -287,6 +296,52 @@ test("模型失败提示不会被已折叠旁白覆盖", async () => {
   assert.doesNotMatch(card.bodyText, /准备检查/);
 });
 
+test("折叠旁白不丢本地图片：媒体留在正文，静态卡收尾单独发图", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "bridge-fold-media-"));
+  const png = join(dir, "shot.png");
+  writeFileSync(png, "png-bytes");
+
+  const sentImages: string[] = [];
+  const transport = {
+    ...stubTransport(),
+    replyLocalImage: async (_messageId: string, filePath: string) => {
+      sentImages.push(filePath);
+      return "image-message";
+    },
+  };
+  const card = new ReplyCard("p2p:media", { replyToMessageId: "m0" }, transport, { enabled: false });
+  await card.start();
+  card.append(`这是当前界面：\n![设计稿](${png})`);
+  card.updateFromEvent({
+    type: "message_update",
+    assistantMessageEvent: {
+      type: "toolcall_start",
+      id: "call-media",
+      toolName: "bash",
+      contentIndex: 0,
+    },
+  });
+  assert.doesNotMatch(card.bodyText, /这是当前界面/);
+  assert.match(card.bodyText, /!\[设计稿\]/);
+
+  card.append("补充旁白");
+  card.updateFromEvent({
+    type: "tool_execution_start",
+    toolCallId: "call-media",
+    toolName: "bash",
+    args: { command: "true" },
+  });
+  assert.match(card.bodyText, /补充旁白/, "同一工具调用不能二次折叠");
+
+  await card.completeWithAnswer("最终答复：已经完成当前界面的处理");
+  assert.match(card.bodyText, /最终答复/);
+  assert.match(card.bodyText, /!\[设计稿\]/);
+  assert.deepEqual(sentImages, [png], "终态卡之外的兜底通道必须能单独发图");
+});
+
 test("暂停续段后再折叠旁白，空回复兜底仍按当前段保留正文", async () => {
   const card = new ReplyCard("p2p:u4", "m0", stubTransport(), { enabled: false });
   await card.start();
@@ -388,6 +443,69 @@ test("运行中过程视窗按 1 秒独立刷新，正文仍等主卡 30 秒周�
     assert.equal(panel.elements[0].content, "⏳ **bash** `npm test`");
     assert.equal(calls.filter((call) => call.path.endsWith("/elements/content/content")).length, 0);
     await stream.close("正文稍后到", "done");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("过程元件过期后暂停 1 秒刷新，重开仍沿用主卡 30 秒节奏", async t => {
+  const originalFetch = globalThis.fetch;
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 10_000 });
+  let progressHits = 0;
+  let settingsCalls = 0;
+  let expireProgress = true;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const path = url.pathname;
+    if (path.endsWith("/internal")) {
+      return Response.json({ code: 0, tenant_access_token: "t", expire: 7200 });
+    }
+    if (path.endsWith("/cards")) {
+      return Response.json({ code: 0, data: { card_id: "card-expire" } });
+    }
+    if (path.includes("/messages")) {
+      return Response.json({ code: 0, data: { message_id: "out-expire" } });
+    }
+    if (path.endsWith("/elements/progress/content")) {
+      progressHits += 1;
+      return Response.json({ code: expireProgress ? 300309 : 0 });
+    }
+    if (path.endsWith("/settings")) {
+      settingsCalls += 1;
+      expireProgress = false;
+      return Response.json({ code: 0 });
+    }
+    return Response.json({ code: 0 });
+  }) as typeof fetch;
+
+  try {
+    let snap = { title: "执行中", body: "命令 1", expanded: true };
+    const stream = new CardKitStream("a", "s", "feishu", { chatId: "oc" }, async () => {}, {
+      conversationKey: "p2p:u",
+      runId: "r-expire",
+      pushIntervalMs: 30_000,
+      progressRefreshMs: 1_000,
+    });
+    stream.setProgressSource(() => snap);
+    await stream.startImmediately();
+
+    snap = { title: "执行中", body: "命令 2", expanded: true };
+    t.mock.timers.tick(1_000);
+    await settle();
+    await settle();
+    assert.equal(progressHits, 1);
+    assert.equal(settingsCalls, 0, "1 秒刷新遇到过期时不能立即重开");
+
+    t.mock.timers.tick(1_000);
+    await settle();
+    assert.equal(progressHits, 1, "等待主卡重开期间不能继续打已过期的进度元件");
+    assert.equal(settingsCalls, 0);
+
+    t.mock.timers.tick(28_000);
+    await settle();
+    await settle();
+    assert.equal(settingsCalls, 1, "应由主卡 30 秒 tick 统一重开");
+    await stream.close("完成", "done");
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -44,6 +44,7 @@ export type LiveViewportOptions = {
 };
 
 const FENCE = "```";
+const FENCE_LINE = /^\s*```(?:[A-Za-z0-9_+.-]+)?\s*$/;
 const MAX_THINKING_BUFFER_CHARS = 4000;
 const TITLE_DETAIL_CHARS = 28;
 const LINE_DETAIL_CHARS = 56;
@@ -121,20 +122,22 @@ export function clampViewportLines(
   let startIndex = Math.max(0, lines.length - (lineLimit - 1));
 
   const buildFrom = (start: number): string => {
-    const dropped = lines.slice(0, start);
-    const kept = lines.slice(start);
-    const droppedFences = dropped.filter((line) => line.trim() === FENCE).length;
-    const prefix = droppedFences % 2 === 1 ? [notice, FENCE] : [notice];
-    const overflow = prefix.length + kept.length - lineLimit;
-    const finalKept = overflow > 0 ? kept.slice(overflow) : kept;
-    const reDroppedFences =
-      overflow > 0
-        ? lines.slice(0, start + overflow).filter((line) => line.trim() === FENCE).length
-        : droppedFences;
-    if (reDroppedFences % 2 === 1) {
-      return [notice, FENCE, ...finalKept].join("\n");
+    let dropEnd = start;
+    for (let pass = 0; pass < 3; pass += 1) {
+      const dropped = lines.slice(0, dropEnd);
+      const fences = dropped.filter((line) => FENCE_LINE.test(line));
+      const openingFence = fences.length % 2 === 1
+        ? fences.at(-1)?.trim() ?? FENCE
+        : undefined;
+      const prefix = openingFence ? [notice, openingFence] : [notice];
+      const overflow = prefix.length + lines.length - dropEnd - lineLimit;
+      if (overflow <= 0) return [...prefix, ...lines.slice(dropEnd)].join("\n");
+      dropEnd += overflow;
     }
-    return [notice, ...finalKept].join("\n");
+    const dropped = lines.slice(0, dropEnd);
+    const fences = dropped.filter((line) => FENCE_LINE.test(line));
+    const openingFence = fences.length % 2 === 1 ? fences.at(-1)?.trim() ?? FENCE : undefined;
+    return [notice, ...(openingFence ? [openingFence] : []), ...lines.slice(dropEnd)].join("\n");
   };
 
   let result = buildFrom(startIndex);

@@ -79,6 +79,8 @@ export class CardKitStream {
   private readonly subagentsEnabled: boolean;
   private interval: ReturnType<typeof setInterval> | null = null;
   private progressInterval: ReturnType<typeof setInterval> | null = null;
+  /** 过程元件已过期：等主卡 30 秒 tick 统一重开，避免 1 秒定时器放大重开频率。 */
+  private progressRefreshPaused = false;
   private startPromise: Promise<void> | null = null;
   private closed = false;
   private failed = false;
@@ -240,14 +242,16 @@ export class CardKitStream {
     void this.startImmediately();
   }
 
-  /** 将调用工具前的过程旁白折叠进进度视窗后，清空正文元件上的旧内容。 */
-  resetContent(): void {
+  /** 将调用工具前的过程旁白折叠进进度视窗后，用剩余媒体引用替换正文。 */
+  resetContent(replacement = ""): void {
     if (this.closed || this.failed) return;
+    this.fullText = replacement;
+    this.inlinedPaths.length = 0;
+    this.resetPlaceholder = !replacement;
+    if (replacement) ensureInlineUploads(replacement, this.cwd, this.imageUploader);
     if (this.content.hasSent()) {
-      this.resetPlaceholder = true;
-      void this.content.put(" ");
+      void this.content.put(this.contentText());
     }
-    this.fullText = "";
   }
 
   ensureFinal(text: string, replace = false): void {
@@ -289,6 +293,7 @@ export class CardKitStream {
       !this.cardId
       || this.closed
       || this.ordinary
+      || this.progressRefreshPaused
       || this.refreshing
       || this.progressRefreshing
     ) return;
@@ -306,7 +311,7 @@ export class CardKitStream {
         });
       } finally {
         this.progressRefreshing = undefined;
-        if (expired && !this.closed) void this.tick();
+        if (expired) this.progressRefreshPaused = true;
       }
     })();
     await this.progressRefreshing;
@@ -314,6 +319,7 @@ export class CardKitStream {
 
   private async refresh() {
     if (this.progressRefreshing) await this.progressRefreshing;
+    this.progressRefreshPaused = false;
     if (!this.ordinary) {
       const result = await this.writeElements();
       if (result !== "expired" || this.closed) return;
@@ -342,6 +348,7 @@ export class CardKitStream {
     // 本地图片先换 image_key（卡片 markdown 支持 `![hover](image_key)` 内联渲染）。
     // 没拿到 key 的仍会降级成「（图片见下）」——传本地路径会让整张卡更新被拒（200570）。
     const body = inlineLocalImages(this.fullText, this.cwd);
+    this.inlinedPaths.length = 0;
     for (const path of body.inlined) {
       if (!this.inlinedPaths.includes(path)) this.inlinedPaths.push(path);
     }
