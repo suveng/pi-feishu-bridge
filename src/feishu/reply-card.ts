@@ -12,6 +12,7 @@ import {
   type ReplyCardStatus,
 } from "./card-builder.ts";
 import { CardKitStream } from "./cardkit-stream.ts";
+import { LIVE_PROGRESS_REFRESH_MS } from "./card-update-policy.ts";
 import type { ReplyCardTarget } from "./reply-card-target.ts";
 import { ReplyCardProgress } from "./reply-card-progress.ts";
 export { extractSubagentResultInfo } from "./reply-card-progress.ts";
@@ -19,8 +20,8 @@ import { resolveStreamOptions, type ReplyCardStreamOptions } from "./reply-card-
 import { loadConfig } from "./config.ts";
 import { debugLog } from "./debug.ts";
 import { registerLiveCard, unregisterLiveCard } from "./live-cards.ts";
-import { flushLocalImages, stripLocalImageMarkdown } from "./image-send.ts";
-import { flushLocalFiles, stripLocalFileMarkdown } from "./file-send.ts";
+import { extractLocalImages, flushLocalImages, stripLocalImageMarkdown } from "./image-send.ts";
+import { extractLocalFiles, flushLocalFiles, stripLocalFileMarkdown } from "./file-send.ts";
 import { stripToolTagLeak, toolTagLeakNotice } from "./tool-tag-guard.ts";
 
 export type { ReplyCardStatus, ReplyCardFinalStatus } from "./card-builder.ts";
@@ -102,6 +103,41 @@ function sanitizeBody(raw: string): string {
   return cleaned ? `${cleaned}\n\n${notice}` : notice;
 }
 
+const LOCAL_IMAGE_MARKDOWN = /!\[([^\]]*)\]\(\s*([^)\s]+?)(?:\s+"[^"]*")?\s*\)/g;
+const LOCAL_FILE_MARKDOWN = /\[([^\]]*)\]\(\s*([^)\s]+?)(?:\s+"[^"]*")?\s*\)/g;
+
+/** 折叠旁白时只挪文字，把本地图片/文件引用留在正文，交给卡片内联或收尾单发。 */
+function splitFoldableMedia(text: string): { narration: string; media: string[] } {
+  const media: string[] = [];
+  const withoutImages = text.replace(LOCAL_IMAGE_MARKDOWN, (match: string) => {
+    if (extractLocalImages(match, process.cwd()).length === 0) return match;
+    media.push(match);
+    return "";
+  });
+  const narration = withoutImages.replace(
+    LOCAL_FILE_MARKDOWN,
+    (match: string, _label: string, _path: string, offset: number, whole: string) => {
+      if ((offset > 0 && whole[offset - 1] === "!") || extractLocalFiles(match, process.cwd()).length === 0) {
+        return match;
+      }
+      media.push(match);
+      return "";
+    },
+  );
+  return {
+    narration: narration.replace(/\n{3,}/g, "\n\n").trim(),
+    media,
+  };
+}
+
+function appendMissingMedia(body: string, media: readonly string[]): string {
+  const missing = media.filter((item) => !body.includes(item));
+  return [body.trimEnd(), ...missing].filter(Boolean).join("\n\n");
+}
+
+/** 提问类工具：调用前正文要留在原卡上供用户对照答题，不能折叠进过程视窗。 */
+const ASK_TOOL_NAMES = new Set(["feishu_ask", "ask_user_question"]);
+
 export class ReplyCard implements ReplyCardSink {
   readonly runId = randomUUID();
   private status: ReplyCardStatus = "running";
@@ -132,6 +168,7 @@ export class ReplyCard implements ReplyCardSink {
   private readonly key: string;
   private readonly target: ReplyCardTarget;
   private readonly transport: ReplyCardTransport;
+  private readonly foldedToolCalls = new Set<string>();
 
   constructor(
     key: string,
@@ -191,6 +228,7 @@ export class ReplyCard implements ReplyCardSink {
           printFrequencyMs: this.streamOpts.printFrequencyMs,
           printStep: this.streamOpts.printStep,
           pushIntervalMs: this.streamOpts.pushIntervalMs,
+          progressRefreshMs: LIVE_PROGRESS_REFRESH_MS,
           conversationKey: this.key,
           runId: this.runId,
           title: this.title,
@@ -253,7 +291,52 @@ export class ReplyCard implements ReplyCardSink {
   }
 
   updateFromEvent(event: unknown) {
+    this.foldPreToolNarration(event);
     this.progress.updateFromEvent(event);
+  }
+
+  /** 调用非提问工具前，把刚输出的过程旁白归入过程视窗，最终正文只留答复。 */
+  private foldPreToolNarration(event: unknown) {
+    if (this.status !== "running" || !event || typeof event !== "object") return;
+    const ev = event as {
+      type?: string;
+      toolCallId?: string;
+      toolName?: string;
+      assistantMessageEvent?: {
+        type?: string;
+        contentIndex?: number;
+        id?: string;
+        toolName?: string;
+        partial?: { content?: Array<{ name?: unknown }> };
+      };
+    };
+    let toolName: string | undefined;
+    let toolCallId: string | undefined;
+    if (ev.type === "tool_execution_start") {
+      toolName = typeof ev.toolName === "string" ? ev.toolName : undefined;
+      toolCallId = typeof ev.toolCallId === "string" ? ev.toolCallId : undefined;
+    } else if (ev.type === "message_update" && ev.assistantMessageEvent?.type === "toolcall_start") {
+      const ame = ev.assistantMessageEvent;
+      const idx = typeof ame.contentIndex === "number" ? ame.contentIndex : -1;
+      toolCallId = typeof ame.id === "string" ? ame.id : undefined;
+      const rawName = typeof ame.toolName === "string"
+        ? ame.toolName
+        : idx >= 0
+          ? ame.partial?.content?.[idx]?.name
+          : undefined;
+      if (typeof rawName === "string" && rawName.trim()) toolName = rawName.trim();
+    }
+    if (
+      !toolName
+      || ASK_TOOL_NAMES.has(toolName)
+      || !this.body.trim()
+      || (toolCallId && this.foldedToolCalls.has(toolCallId))
+    ) return;
+    const folded = splitFoldableMedia(this.body);
+    if (folded.narration) this.progress.foldNarration(folded.narration);
+    this.body = appendMissingMedia("", folded.media);
+    this.cardkit?.resetContent(this.body);
+    if (toolCallId) this.foldedToolCalls.add(toolCallId);
   }
 
   append(delta: string) {
@@ -272,16 +355,20 @@ export class ReplyCard implements ReplyCardSink {
    */
   ensureFinal(text: string, replace = false) {
     if (!text) return;
+    const current = splitFoldableMedia(this.body);
+    const preservedMedia = current.media;
     // 扩展核验后的定稿属于本段，不能再按上段偏移截断，也不能让较长的草稿胜出。
     if (replace) {
-      this.body = text;
-      this.cardkit?.ensureFinal(text, true);
+      this.body = appendMissingMedia(text, preservedMedia);
+      this.cardkit?.ensureFinal(this.body, true);
       return;
     }
+    // 媒体引用只为兜底保留，不参与「谁更长」的比较，否则短定稿会输给「媒体 + 旁白」的长度。
+    const narrationLength = current.narration.length;
     const deltaTotal = this.segmentStart + this.segmentDeltaChars;
     if (deltaTotal === text.length || this.segmentDeltaChars === 0) {
       const tail = text.slice(this.segmentStart);
-      if (!this.body.trim() || tail.length >= this.body.length) this.body = tail;
+      if (!narrationLength || tail.length >= narrationLength) this.body = tail;
     } else {
       debugLog("feishu.reply_card.segment_offset_mismatch", {
         key: this.key,
@@ -290,8 +377,9 @@ export class ReplyCard implements ReplyCardSink {
         segmentDeltaChars: this.segmentDeltaChars,
         finalLength: text.length,
       });
-      if (!this.body.trim() || text.length >= this.body.length) this.body = text;
+      if (!narrationLength || text.length >= narrationLength) this.body = text;
     }
+    this.body = appendMissingMedia(this.body, preservedMedia);
     this.cardkit?.ensureFinal(this.body);
   }
 
@@ -393,7 +481,14 @@ export class ReplyCard implements ReplyCardSink {
   }
 
   async completeWithAnswer(answer: string) {
-    this.ensureFinal(answer || "（无内容）");
+    const visibleBody = splitFoldableMedia(this.body).narration;
+    const effective =
+      answer && answer !== "No response."
+        ? answer
+        : visibleBody
+          ? this.body
+          : this.progress.foldedNarrationFallback || answer || "（无内容）";
+    this.ensureFinal(effective);
     await this.finishFinal("done", undefined);
   }
 
@@ -440,16 +535,17 @@ export class ReplyCard implements ReplyCardSink {
     this.status = status;
     this.note = this.progress.withMetrics(note ?? defaultFinalNote(status));
     this.progress.freeze(status);
+    const thinking = this.progress.finalThinkingSummary();
 
     if (this.cardkit) {
       const mapped = status === "failed" ? "failed" : status === "stopped" ? "stopped" : "done";
       if (wasPaused) {
         // 暂停时就已经收过尾（streaming 已关），这里只需再刷一次 header/正文
-        await this.cardkit.updateFinal(mapped, this.note, this.progress.stepDetails());
+        await this.cardkit.updateFinal(mapped, this.note, this.progress.stepDetails(), thinking);
         return;
       }
       // 同一张 CardKit 卡上关闭流式并更新 header（回复/已停止/出错了）
-      await this.cardkit.close(this.body, mapped, this.note, this.progress.stepDetails());
+      await this.cardkit.close(this.body, mapped, this.note, this.progress.stepDetails(), thinking);
       return;
     }
 

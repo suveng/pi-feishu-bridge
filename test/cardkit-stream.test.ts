@@ -117,3 +117,67 @@ test("CardKit 正文里的本地图片上传后就地内联成 image_key", async
     globalThis.fetch = originalFetch;
   }
 });
+
+test("resetContent 清掉已移除图片的内联记录，避免收尾误跳过单发兜底", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "bridge-cardkit-reset-inline-"));
+  const png = join(dir, "shot.png");
+  writeFileSync(png, "png-bytes");
+
+  const originalFetch = globalThis.fetch;
+  const cards: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (url.endsWith("/tenant_access_token/internal")) {
+      return new Response(JSON.stringify({ code: 0, tenant_access_token: "token", expire: 7200 }));
+    }
+    if (url.endsWith("/cardkit/v1/cards")) {
+      return new Response(JSON.stringify({ code: 0, data: { card_id: "card-reset" } }));
+    }
+    if (url.endsWith("/messages/incoming-reset/reply")) {
+      return new Response(JSON.stringify({ code: 0, data: { message_id: "outgoing-reset" } }));
+    }
+    if (url.endsWith("/cardkit/v1/cards/card-reset/settings")) {
+      return new Response(JSON.stringify({ code: 0 }));
+    }
+    if (url.endsWith("/cardkit/v1/cards/card-reset")) {
+      if (method === "PUT") cards.push(String(init?.body));
+      return new Response(JSON.stringify({ code: 0 }));
+    }
+    return new Response(JSON.stringify({ code: 0 }));
+  };
+
+  try {
+    const stream = new CardKitStream(
+      "app-id",
+      "app-secret",
+      "feishu",
+      "incoming-reset",
+      async () => {},
+      {
+        conversationKey: "p2p:user",
+        runId: "run-reset",
+        cwd: dir,
+        imageUploader: async () => "img_key_reset",
+      },
+    );
+    await stream.startImmediately();
+    stream.append(`截图：\n![设计稿](${png})`);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await (stream as any).tick();
+    assert.deepEqual(stream.inlinedImagePaths, [png]);
+
+    stream.resetContent();
+    await (stream as any).tick();
+    assert.deepEqual(stream.inlinedImagePaths, []);
+    await stream.close("最终答复");
+
+    assert.deepEqual(stream.inlinedImagePaths, []);
+    assert.equal(cards.some((body) => body.includes("img_key_reset")), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

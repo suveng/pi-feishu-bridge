@@ -9,6 +9,7 @@ import {
   type ReplyCardStatus,
 } from "./card-builder.ts";
 import type { ProgressStepDetail } from "./progress-note.ts";
+import type { ThinkingSummary } from "./live-viewport.ts";
 import {
   createImageUploader,
   ensureInlineUploads,
@@ -16,7 +17,7 @@ import {
   type InlineImageUpload,
 } from "./image-inline.ts";
 import { stripLocalFileMarkdown } from "./file-send.ts";
-import { ElementTextChannel, ProgressChannel } from "./progress-channel.ts";
+import { ElementTextChannel, ProgressChannel, type ProgressSnapshot } from "./progress-channel.ts";
 import { byteLength } from "./progress-note.ts";
 import { sendOversizeProgressCard } from "./oversize-progress-card.ts";
 import { debugLog } from "./debug.ts";
@@ -39,6 +40,8 @@ export type CardKitStreamOptions = {
   printStep?: number;
   /** 服务端合并推送最新状态的间隔，默认且最短 30 秒（单位 ms） */
   pushIntervalMs?: number;
+  /** 运行中过程视窗的独立刷新间隔；0/缺省表示跟随主卡 30 秒合并 */
+  progressRefreshMs?: number;
   /** 会话 key，用于停止按钮回调 */
   conversationKey?: string;
   /** 本轮 runId，用于停止按钮回调 */
@@ -70,16 +73,23 @@ export class CardKitStream {
   private ordinary?: RunningCardUpdate;
   /** 工具过程清单通道（内容 + 折叠面板标题） */
   private readonly progress: ProgressChannel;
+  private progressRefreshing?: Promise<void>;
   /** 子 agent 横幅通道（单行文本） */
   private readonly subagents: ElementTextChannel;
   private readonly subagentsEnabled: boolean;
   private interval: ReturnType<typeof setInterval> | null = null;
+  private progressInterval: ReturnType<typeof setInterval> | null = null;
+  /** 过程元件已过期：等主卡 30 秒 tick 统一重开，避免 1 秒定时器放大重开频率。 */
+  private progressRefreshPaused = false;
   private startPromise: Promise<void> | null = null;
   private closed = false;
   private failed = false;
+  /** 折叠过程旁白后清空正文区；飞书不接受空串，需要发一个空格占位。 */
+  private resetPlaceholder = false;
   private readonly printFrequencyMs: number;
   private readonly printStep: number;
   private readonly pushIntervalMs: number;
+  private readonly progressRefreshMs: number;
   private readonly conversationKey?: string;
   private readonly runId?: string;
   private readonly title?: string;
@@ -107,6 +117,10 @@ export class CardKitStream {
     this.printFrequencyMs = Math.max(20, options?.printFrequencyMs ?? 50);
     this.printStep = Math.max(1, options?.printStep ?? 1);
     this.pushIntervalMs = cardUpdateInterval(options?.pushIntervalMs);
+    const progressRefresh = options?.progressRefreshMs ?? 0;
+    this.progressRefreshMs = Number.isFinite(progressRefresh) && progressRefresh > 0
+      ? Math.max(500, Math.floor(progressRefresh))
+      : 0;
     this.conversationKey = options?.conversationKey;
     this.runId = options?.runId;
     this.title = options?.title;
@@ -144,6 +158,7 @@ export class CardKitStream {
       // 无慢调用时不建空面板；第一次达到阈值由进度通道按需插入。
       progress: progress.body || undefined,
       progressTitle: progress.title,
+      progressExpanded: progress.expanded === true,
       subagents: this.subagentsEnabled ? this.subagents.snapshot() : undefined,
     };
   }
@@ -162,7 +177,11 @@ export class CardKitStream {
       });
 
       const outboundId = await this.client.createAndSend(t, card, this.target);
-      this.progress.markCreated({ title: snapshot.progressTitle, body: snapshot.progress ?? "" });
+      this.progress.markCreated({
+        title: snapshot.progressTitle,
+        body: snapshot.progress ?? "",
+        expanded: snapshot.progressExpanded,
+      });
       if (outboundId) this.onOutboundMessageId?.(outboundId);
       debugLog("feishu.cardkit.started", {
         cardId: this.cardId,
@@ -183,6 +202,12 @@ export class CardKitStream {
       // 不吊住进程退出：调用方忘了 close（例如单测里断言先失败）时，
       // 定时器会让 node 永远不退出，表现为「测试卡住」而不是「测试失败」。
       (this.interval as { unref?: () => void }).unref?.();
+    }
+    if (!this.closed && !this.progressInterval && this.progressRefreshMs > 0) {
+      this.progressInterval = setInterval(() => {
+        void this.tickProgress();
+      }, this.progressRefreshMs);
+      (this.progressInterval as { unref?: () => void }).unref?.();
     }
   }
 
@@ -210,14 +235,28 @@ export class CardKitStream {
   /** 同步攒字；建卡已在收到消息时提前触发，这里只保证未漏启动。 */
   append(delta: string): void {
     if (this.closed || this.failed || !delta) return;
+    this.resetPlaceholder = false;
     this.fullText += delta;
     // 起上传但不 await：等图会卡住正文推送，图在下一帧（tick）自然带上
     ensureInlineUploads(this.fullText, this.cwd, this.imageUploader);
     void this.startImmediately();
   }
 
+  /** 将调用工具前的过程旁白折叠进进度视窗后，用剩余媒体引用替换正文。 */
+  resetContent(replacement = ""): void {
+    if (this.closed || this.failed) return;
+    this.fullText = replacement;
+    this.inlinedPaths.length = 0;
+    this.resetPlaceholder = !replacement;
+    if (replacement) ensureInlineUploads(replacement, this.cwd, this.imageUploader);
+    if (this.content.hasSent()) {
+      void this.content.put(this.contentText());
+    }
+  }
+
   ensureFinal(text: string, replace = false): void {
     if (!text) return;
+    this.resetPlaceholder = false;
     if (replace || !this.fullText.trim() || text.length >= this.fullText.length) {
       this.fullText = text;
       ensureInlineUploads(this.fullText, this.cwd, this.imageUploader);
@@ -229,7 +268,7 @@ export class CardKitStream {
     return [...this.inlinedPaths];
   }
   /** 工具未结束时按刷新时刻计算运行耗时，完成后改用 Pi 实测。 */
-  setProgressSource(source: (() => { title: string; body: string }) | undefined): void {
+  setProgressSource(source: (() => ProgressSnapshot) | undefined): void {
     this.progress.setSource(source);
   }
 
@@ -248,7 +287,39 @@ export class CardKitStream {
     return this.refreshing;
   }
 
+  /** 只刷 progress 元件；30 秒整卡刷新仍保持不变。 */
+  private async tickProgress(): Promise<void> {
+    if (
+      !this.cardId
+      || this.closed
+      || this.ordinary
+      || this.progressRefreshPaused
+      || this.refreshing
+      || this.progressRefreshing
+    ) return;
+    let expired = false;
+    this.progressRefreshing = (async () => {
+      try {
+        if (this.resetPlaceholder && (await this.content.put(" ")) === "expired") {
+          expired = true;
+        }
+        if (await this.progress.tick() === "expired") expired = true;
+      } catch (error) {
+        debugLog("feishu.cardkit.progress_refresh_error", {
+          cardId: this.cardId,
+          error: String(error),
+        });
+      } finally {
+        this.progressRefreshing = undefined;
+        if (expired) this.progressRefreshPaused = true;
+      }
+    })();
+    await this.progressRefreshing;
+  }
+
   private async refresh() {
+    if (this.progressRefreshing) await this.progressRefreshing;
+    this.progressRefreshPaused = false;
     if (!this.ordinary) {
       const result = await this.writeElements();
       if (result !== "expired" || this.closed) return;
@@ -277,15 +348,21 @@ export class CardKitStream {
     // 本地图片先换 image_key（卡片 markdown 支持 `![hover](image_key)` 内联渲染）。
     // 没拿到 key 的仍会降级成「（图片见下）」——传本地路径会让整张卡更新被拒（200570）。
     const body = inlineLocalImages(this.fullText, this.cwd);
+    this.inlinedPaths.length = 0;
     for (const path of body.inlined) {
       if (!this.inlinedPaths.includes(path)) this.inlinedPaths.push(path);
     }
     return stripLocalFileMarkdown(body.text);
   }
 
+  private contentText() {
+    const text = this.safeText();
+    return text || (this.resetPlaceholder ? " " : "");
+  }
+
   /** 关流错误属于整卡，立即停止本轮；其他错误不妨碍剩余元件独立更新。 */
   private async writeElements(flush = false): Promise<CardWriteResult> {
-    const body = await this.content.put(this.safeText(), flush);
+    const body = await this.content.put(this.contentText(), flush);
     if (body === "expired" || (this.closed && !flush)) return body;
     const banner = await this.subagents.put(this.subagents.snapshot(), flush);
     if (banner === "expired" || (this.closed && !flush)) return banner;
@@ -307,6 +384,7 @@ export class CardKitStream {
     finalStatus: CardKitCardStatus = "done",
     note?: string,
     steps?: ProgressStepDetail[],
+    thinking?: ThinkingSummary,
   ): Promise<void> {
     if (finalText) this.ensureFinal(finalText);
     const firstClose = !this.closed;
@@ -315,8 +393,14 @@ export class CardKitStream {
       clearInterval(this.interval);
       this.interval = null;
     }
+    if (this.progressInterval) {
+      clearInterval(this.progressInterval);
+      this.progressInterval = null;
+    }
     if (this.startPromise) await this.startPromise.catch(() => {});
     // 先阻断续流，再等在途写入退出。终态整卡包含最新内容，无需重播被截断的运行帧。
+    const progressPending = this.progressRefreshing;
+    if (progressPending) await progressPending;
     const pending = this.refreshing;
     if (pending) await pending;
 
@@ -339,7 +423,7 @@ export class CardKitStream {
       }
       // putFinalCard 失败意味着卡片会永远停在「回复中」，补一条只带清单的消息
       // 收尾与停止共用结构化步骤，确保只有慢调用带可展开的命令与结果。
-      if (!(await this.putFinalCard(finalStatus, note, steps))) {
+      if (!(await this.putFinalCard(finalStatus, note, steps, thinking))) {
         await this.sendOversizeFallback(finalStatus);
       }
     } catch (e) {
@@ -358,9 +442,10 @@ export class CardKitStream {
     finalStatus: CardKitCardStatus,
     note?: string,
     steps?: ProgressStepDetail[],
+    thinking?: ThinkingSummary,
   ): Promise<void> {
     try {
-      if (!(await this.putFinalCard(finalStatus, note, steps))) {
+      if (!(await this.putFinalCard(finalStatus, note, steps, thinking))) {
         await this.sendOversizeFallback(finalStatus);
       }
     } catch (e) {
@@ -379,6 +464,7 @@ export class CardKitStream {
     finalStatus: CardKitCardStatus,
     note?: string,
     steps?: ProgressStepDetail[],
+    thinking?: ThinkingSummary,
   ): Promise<boolean> {
     if (!this.cardId) return false;
     const progress = this.progress.snapshot();
@@ -394,6 +480,7 @@ export class CardKitStream {
       progressTitle: progress.title,
       // 有完整步骤时按相同筛选规则生成可逐条展开的详情。
       steps,
+      thinking,
       // 子 agent 横幅：完成即移除，收尾时多半已经是空的
       subagents: this.subagentsEnabled ? this.subagents.snapshot() : undefined,
     });
