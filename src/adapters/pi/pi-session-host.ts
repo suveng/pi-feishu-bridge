@@ -1,5 +1,5 @@
 /** 每个飞书会话独立加载 Pi、管理模型及订阅；会话替换时一起释放。 */
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import * as PiSdk from "@earendil-works/pi-coding-agent";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import {
@@ -41,6 +41,35 @@ import {
 export function parentConversationKey(key: string): string | undefined {
   const idx = key.indexOf(":thread:");
   return idx > 0 ? key.slice(0, idx) : undefined;
+}
+
+/**
+ * 会话文件尾部是否出现了新的 user 消息 —— 判断「是否有人在桥接之外接着聊这个会话」。
+ *
+ * 桥接自己这一轮的收尾写入（recap 小结、自动命名等 `custom` 条目）也会让文件变长，
+ * 那种变化重建会话毫无收益，还会 dispose 掉旧会话、作废所有扩展的 ctx。
+ * 只有尾部多了 user 消息才算真外部修改；文件变短（被替换/截断）、读不了、
+ * 或尾部被撕成半行解析失败时按外部修改处理（宁可重建，不吞别人写的内容）。
+ */
+function hasExternalUserTurn(sessionFile: string, currentSize: number, fromByte: number): boolean {
+  if (currentSize < fromByte) return true;
+  try {
+    const tail = readFileSync(sessionFile).subarray(fromByte).toString("utf8");
+    for (const line of tail.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let entry: any;
+      try {
+        entry = JSON.parse(trimmed);
+      } catch {
+        return true;
+      }
+      if (entry?.type === "message" && entry?.message?.role === "user") return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 export abstract class PiSessionHost extends PiSessionTools {
@@ -334,6 +363,13 @@ export abstract class PiSessionHost extends PiSessionTools {
         const isModified = recorded
           ? currentStat.mtimeMs > recorded.mtimeMs || currentStat.size !== recorded.size
           : false;
+        // 只有「尾部多了 user 消息」才算外部修改。记录 stat 之后本会话自己的收尾写入
+        // （recap 小结等 custom 条目）同样会改 size/mtime，那不是外部修改：重建会话
+        // 只会白白 dispose 旧会话，并作废所有扩展的 ctx（曾把 feishu daemon 打崩）。
+        if (isModified && recorded && !hasExternalUserTurn(sessionFile, currentStat.size, recorded.size)) {
+          this.sessionFileStats.set(key, { mtimeMs: currentStat.mtimeMs, size: currentStat.size });
+          return cachedPromise;
+        }
         if (isModified) {
           debugLog("feishu.pi.session_hot_reload", {
             key,

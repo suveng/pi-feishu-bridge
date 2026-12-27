@@ -6,6 +6,26 @@ import { join } from "node:path";
 import { PiConversationRuntime } from "../src/adapters/pi/PiConversationRuntime.ts";
 import { readJson, STATE_PI_PATH, writeJson } from "../src/feishu/config.ts";
 
+/** 真实的 Pi 会话条目（message + content blocks），用于构造会话文件。 */
+function piEntry(role: "user" | "assistant", text: string): string {
+  return JSON.stringify({
+    type: "message",
+    id: `${role}-${text}`,
+    timestamp: new Date().toISOString(),
+    message: { role, content: [{ type: "text", text }] },
+  }) + "\n";
+}
+
+function customEntry(customType: string, data: unknown): string {
+  return JSON.stringify({
+    type: "custom",
+    id: customType,
+    timestamp: new Date().toISOString(),
+    customType,
+    data,
+  }) + "\n";
+}
+
 test("pi runtime: ensures session file stats are tracked and hot-reloaded on external modifications", async () => {
   const homeDir = mkdtempSync(join(tmpdir(), "feishu-pi-test-"));
   const previousHome = process.env.HOME;
@@ -20,7 +40,7 @@ test("pi runtime: ensures session file stats are tracked and hot-reloaded on ext
 
     // 模拟存在一个 session 文件
     const sessionFile = join(homeDir, "session_001.jsonl");
-    writeFileSync(sessionFile, JSON.stringify({ role: "user", content: "hello" }) + "\n", "utf8");
+    writeFileSync(sessionFile, piEntry("user", "hello"), "utf8");
 
     // 保存到 state
     const state = readJson(STATE_PI_PATH, { sessions: {} });
@@ -36,8 +56,8 @@ test("pi runtime: ensures session file stats are tracked and hot-reloaded on ext
     assert.ok(recorded.mtimeMs > 0);
     assert.ok(recorded.size > 0);
 
-    // 模拟外部写入（电脑终端追加了新内容）
-    writeFileSync(sessionFile, JSON.stringify({ role: "user", content: "hello" }) + "\n" + JSON.stringify({ role: "assistant", content: "hi from terminal" }) + "\n", "utf8");
+    // 模拟外部写入（电脑终端接着聊：追加了一条 user 消息）
+    writeFileSync(sessionFile, piEntry("user", "hello") + piEntry("user", "hi from terminal"), "utf8");
     // 更新 mtime
     const now = new Date(Date.now() + 2000);
     utimesSync(sessionFile, now, now);
@@ -58,7 +78,7 @@ test("pi runtime: ensures session file stats are tracked and hot-reloaded on ext
       sessionId: "s2",
       sessionFile,
       dispose: () => {},
-      messages: [{ role: "user", content: "hello" }, { role: "assistant", content: "hi from terminal" }],
+      messages: [{ role: "user", content: "hello" }, { role: "user", content: "hi from terminal" }],
     };
     anyRuntime.createSession = async (_k: string) => {
       createdNew = true;
@@ -77,6 +97,100 @@ test("pi runtime: ensures session file stats are tracked and hot-reloaded on ext
     const sameSession = await anyRuntime.ensureSessionFresh(key);
     assert.equal(createdNew, false, "should not reload again if file unchanged");
     assert.equal(sameSession.sessionId, "s2");
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("pi runtime: 追加 custom/session-recap 且 mtime 被还原时不重建会话", async () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "feishu-pi-recap-"));
+  const previousHome = process.env.HOME;
+  process.env.HOME = homeDir;
+  try {
+    const wsDir = join(homeDir, "ws");
+    const runtime = new PiConversationRuntime(wsDir);
+    const key = "p2p:ou_test";
+    const anyRuntime = runtime as any;
+    const sessionFile = join(homeDir, "session_recap.jsonl");
+    writeFileSync(sessionFile, piEntry("user", "hello"), "utf8");
+    anyRuntime.state.sessions[key] = sessionFile;
+    anyRuntime.recordSessionFileStat(key, sessionFile);
+
+    // 模拟桥接自己这一轮结束后，recap 扩展追加了一行 custom 并还原 mtime（上游 pi-session-recap 的行为）
+    const before = anyRuntime.sessionFileStats.get(key);
+    const statBefore = { atime: before.mtimeMs / 1000, mtime: before.mtimeMs / 1000 };
+    writeFileSync(sessionFile, piEntry("user", "hello") + customEntry("session-recap", { text: "本轮小结" }), "utf8");
+    utimesSync(sessionFile, statBefore.atime, statBefore.mtime);
+
+    let oldDisposed = false;
+    const oldSessionMock = { sessionId: "s1", sessionFile, dispose: () => { oldDisposed = true; }, messages: [] };
+    anyRuntime.sessions.set(key, Promise.resolve(oldSessionMock));
+    let createdNew = false;
+    anyRuntime.createSession = async () => {
+      createdNew = true;
+      anyRuntime.recordSessionFileStat(key, sessionFile);
+      return { sessionId: "s2", sessionFile, dispose: () => {}, messages: [] };
+    };
+
+    // 只有 recap 追加：不重建，只更新记录的 stat
+    const sameSession = await anyRuntime.ensureSessionFresh(key);
+    assert.equal(oldDisposed, false, "recap-only append must not dispose the session");
+    assert.equal(createdNew, false, "recap-only append must not recreate the session");
+    assert.equal(sameSession.sessionId, "s1");
+    const updated = anyRuntime.sessionFileStats.get(key);
+    assert.ok(updated.size > before.size, "recorded size should follow the appended recap entry");
+
+    // 之后真的有人在桥接之外发了一条 user 消息：重建
+    writeFileSync(sessionFile, piEntry("user", "hello") + customEntry("session-recap", { text: "本轮小结" }) + piEntry("user", "从终端继续"), "utf8");
+    const fresh = await anyRuntime.ensureSessionFresh(key);
+    assert.equal(oldDisposed, true, "external user turn should dispose the old session");
+    assert.equal(createdNew, true, "external user turn should recreate the session");
+    assert.equal(fresh.sessionId, "s2");
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("pi runtime: 会话文件被截断或尾部损坏时仍按外部修改处理并重建", async () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "feishu-pi-trunc-"));
+  const previousHome = process.env.HOME;
+  process.env.HOME = homeDir;
+  try {
+    const wsDir = join(homeDir, "ws");
+    const runtime = new PiConversationRuntime(wsDir);
+    const key = "p2p:ou_test";
+    const anyRuntime = runtime as any;
+    const sessionFile = join(homeDir, "session_trunc.jsonl");
+    writeFileSync(sessionFile, piEntry("user", "hello") + piEntry("assistant", "hi"), "utf8");
+    anyRuntime.state.sessions[key] = sessionFile;
+    anyRuntime.recordSessionFileStat(key, sessionFile);
+
+    let oldDisposed = 0;
+    const mockOld = () => ({ sessionId: "s1", sessionFile, dispose: () => { oldDisposed += 1; }, messages: [] });
+    anyRuntime.sessions.set(key, Promise.resolve(mockOld()));
+    let createdNew = 0;
+    anyRuntime.createSession = async () => {
+      createdNew += 1;
+      anyRuntime.recordSessionFileStat(key, sessionFile);
+      return { sessionId: `s${createdNew + 1}`, sessionFile, dispose: () => {}, messages: [] };
+    };
+
+    // 文件变短（被替换/截断）
+    writeFileSync(sessionFile, piEntry("user", "hello"), "utf8");
+    const fresh1 = await anyRuntime.ensureSessionFresh(key);
+    assert.equal(oldDisposed, 1, "truncated file should dispose the old session");
+    assert.equal(createdNew, 1, "truncated file should recreate the session");
+    assert.equal(fresh1.sessionId, "s2");
+
+    // 尾部追加了半行（解析失败）→ 保守重建
+    writeFileSync(sessionFile, piEntry("user", "hello") + '{"type":"message","message":{"role":"user"', "utf8");
+    const fresh2 = await anyRuntime.ensureSessionFresh(key);
+    assert.equal(createdNew, 2, "malformed tail should recreate the session");
+    assert.equal(fresh2.sessionId, "s3");
   } finally {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
